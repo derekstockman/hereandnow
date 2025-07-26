@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "538127028329",
+    "project_id": "hereandnow-8abcd",
+    "storage_bucket": "hereandnow-8abcd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:538127028329:android:cfc23506e80714b553d2f8",
+        "android_client_info": {
+          "package_name": "com.example.hereandnow"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBJimjTLo9PpiOW-V9MvRBgUS43CX8RPng"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
