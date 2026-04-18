@@ -1,4 +1,4 @@
-import React, { useState, useEffect, createContext, useContext } from 'react';
+import React, { useState, useEffect, createContext, useContext, useRef } from 'react';
 import {
   View,
   Text,
@@ -12,68 +12,52 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Modal,
+  FlatList,
+  Switch,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
+import * as Location from 'expo-location';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 const { width, height } = Dimensions.get('window');
 
-// Cross-platform storage helper (SecureStore doesn't work on web)
+// Cross-platform storage helper
 const storage = {
   async getItem(key: string): Promise<string | null> {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.getItem(key);
-    }
+    if (Platform.OS === 'web') return AsyncStorage.getItem(key);
     return SecureStore.getItemAsync(key);
   },
   async setItem(key: string, value: string): Promise<void> {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.setItem(key, value);
-    }
+    if (Platform.OS === 'web') return AsyncStorage.setItem(key, value);
     return SecureStore.setItemAsync(key, value);
   },
   async deleteItem(key: string): Promise<void> {
-    if (Platform.OS === 'web') {
-      return AsyncStorage.removeItem(key);
-    }
+    if (Platform.OS === 'web') return AsyncStorage.removeItem(key);
     return SecureStore.deleteItemAsync(key);
   },
 };
 
 // ==================== COLORS ====================
 const COLORS = {
-  background: {
-    primary: '#050505',
-    secondary: '#121212',
-    tertiary: '#1A1A1A',
-  },
-  brand: {
-    primary: '#D4AF37',
-    secondary: '#8B0000',
-    accent: '#FFD700',
-  },
-  text: {
-    primary: '#FFFFFF',
-    secondary: '#A1A1AA',
-    muted: '#71717A',
-    inverse: '#000000',
-  },
-  borders: {
-    default: '#27272A',
-    active: '#D4AF37',
-    glass: 'rgba(255, 255, 255, 0.1)',
-  },
-  status: {
-    success: '#10B981',
-    error: '#EF4444',
-    warning: '#F59E0B',
-  },
+  background: { primary: '#050505', secondary: '#121212', tertiary: '#1A1A1A' },
+  brand: { primary: '#D4AF37', secondary: '#8B0000', accent: '#FFD700' },
+  text: { primary: '#FFFFFF', secondary: '#A1A1AA', muted: '#71717A', inverse: '#000000' },
+  borders: { default: '#27272A', active: '#D4AF37', glass: 'rgba(255, 255, 255, 0.1)' },
+  status: { success: '#10B981', error: '#EF4444', warning: '#F59E0B' },
 };
+
+// Shadow helper for cross-platform
+const shadow = (color: string, opacity: number = 0.3) => 
+  Platform.OS === 'web'
+    ? { boxShadow: `0 4px 8px rgba(212,175,55,${opacity})` }
+    : { shadowColor: color, shadowOffset: { width: 0, height: 4 }, shadowOpacity: opacity, shadowRadius: 8, elevation: 4 };
 
 // ==================== CONTEXT ====================
 interface User {
@@ -92,6 +76,7 @@ interface AuthContextType {
   register: (email: string, password: string, firstName: string) => Promise<void>;
   logout: () => Promise<void>;
   updateUser: (data: Partial<User>) => void;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -109,21 +94,13 @@ const api = {
       'Content-Type': 'application/json',
       ...((options.headers as Record<string, string>) || {}),
     };
-    
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-    
-    const response = await fetch(`${BACKEND_URL}/api${endpoint}`, {
-      ...options,
-      headers,
-    });
-    
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const response = await fetch(`${BACKEND_URL}/api${endpoint}`, { ...options, headers });
     if (!response.ok) {
       const error = await response.json().catch(() => ({ detail: 'Request failed' }));
       throw new Error(error.detail || 'Request failed');
     }
-    
     return response.json();
   },
 };
@@ -134,9 +111,7 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    loadStoredAuth();
-  }, []);
+  useEffect(() => { loadStoredAuth(); }, []);
 
   const loadStoredAuth = async () => {
     try {
@@ -146,8 +121,7 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
         const userData = await api.request('/users/me', {}, storedToken);
         setUser(userData);
       }
-    } catch (error) {
-      console.log('Failed to load auth:', error);
+    } catch {
       await storage.deleteItem('authToken');
     } finally {
       setLoading(false);
@@ -156,10 +130,8 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
   const login = async (email: string, password: string) => {
     const response = await api.request('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
+      method: 'POST', body: JSON.stringify({ email, password }),
     });
-    
     await storage.setItem('authToken', response.token);
     setToken(response.token);
     setUser(response.user);
@@ -167,10 +139,8 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
   const register = async (email: string, password: string, firstName: string) => {
     const response = await api.request('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, first_name: firstName }),
+      method: 'POST', body: JSON.stringify({ email, password, first_name: firstName }),
     });
-    
     await storage.setItem('authToken', response.token);
     setToken(response.token);
     setUser(response.user);
@@ -183,200 +153,127 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   };
 
   const updateUser = (data: Partial<User>) => {
-    if (user) {
-      setUser({ ...user, ...data });
+    if (user) setUser({ ...user, ...data });
+  };
+
+  const refreshUser = async () => {
+    if (token) {
+      try {
+        const userData = await api.request('/users/me', {}, token);
+        setUser(userData);
+      } catch (e) { console.log('refresh failed', e); }
     }
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout, updateUser }}>
+    <AuthContext.Provider value={{ user, token, loading, login, register, logout, updateUser, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );
 };
 
-// ==================== SCREENS ====================
-
-// Welcome Screen
-const WelcomeScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ onNavigate }) => {
-  return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.welcomeContainer}>
-        <View style={styles.logoContainer}>
-          <Text style={styles.logoEmber}>HERE AND NOW</Text>
-          <Text style={styles.logoTagline}>When you are looking for love here and now</Text>
-        </View>
-        
-        <View style={styles.welcomeImageContainer}>
-          <View style={styles.goldCircle}>
-            <Ionicons name="flame" size={80} color={COLORS.brand.primary} />
-          </View>
-        </View>
-        
-        <Text style={styles.welcomeTitle}>Find Your Spark</Text>
-        <Text style={styles.welcomeSubtitle}>
-          Premium dating for those who expect more. Swipe, connect, and discover meaningful relationships.
-        </Text>
-        
-        <TouchableOpacity
-          testID="get-started-btn"
-          style={styles.primaryButton}
-          onPress={() => onNavigate('register')}
-        >
-          <Text style={styles.primaryButtonText}>Get Started</Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          testID="login-btn"
-          style={styles.secondaryButton}
-          onPress={() => onNavigate('login')}
-        >
-          <Text style={styles.secondaryButtonText}>I already have an account</Text>
-        </TouchableOpacity>
+// ==================== WELCOME / AUTH SCREENS ====================
+const WelcomeScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate }) => (
+  <SafeAreaView style={styles.container}>
+    <View style={styles.welcomeContainer}>
+      <View style={styles.logoContainer}>
+        <Text style={styles.logoEmber}>HERE AND NOW</Text>
+        <Text style={styles.logoTagline}>When you are looking for love here and now</Text>
       </View>
-      <StatusBar style="light" />
-    </SafeAreaView>
-  );
-};
+      <View style={styles.welcomeImageContainer}>
+        <View style={styles.goldCircle}>
+          <Ionicons name="flame" size={80} color={COLORS.brand.primary} />
+        </View>
+      </View>
+      <Text style={styles.welcomeTitle}>Find Your Spark</Text>
+      <Text style={styles.welcomeSubtitle}>Premium dating for those who expect more.</Text>
+      <TouchableOpacity testID="get-started-btn" style={styles.primaryButton} onPress={() => onNavigate('register')}>
+        <Text style={styles.primaryButtonText}>Get Started</Text>
+      </TouchableOpacity>
+      <TouchableOpacity testID="login-btn" style={styles.secondaryButton} onPress={() => onNavigate('login')}>
+        <Text style={styles.secondaryButtonText}>I already have an account</Text>
+      </TouchableOpacity>
+    </View>
+    <StatusBar style="light" />
+  </SafeAreaView>
+);
 
-// Login Screen
-const LoginScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ onNavigate }) => {
+const LoginScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate }) => {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
 
   const handleLogin = async () => {
-    if (!email || !password) {
-      Alert.alert('Error', 'Please fill in all fields');
-      return;
-    }
-    
+    if (!email || !password) { Alert.alert('Error', 'Please fill all fields'); return; }
     setLoading(true);
-    try {
-      await login(email, password);
-    } catch (error: any) {
-      Alert.alert('Login Failed', error.message || 'Invalid credentials');
-    } finally {
-      setLoading(false);
-    }
+    try { await login(email, password); }
+    catch (e: any) { Alert.alert('Login Failed', e.message); }
+    finally { setLoading(false); }
   };
 
-  const handleBiometricLogin = async () => {
-    const hasHardware = await LocalAuthentication.hasHardwareAsync();
-    if (!hasHardware) {
-      Alert.alert('Biometric', 'Biometric authentication not available');
-      return;
-    }
-    
-    const result = await LocalAuthentication.authenticateAsync({
-      promptMessage: 'Login to Ember',
-      fallbackLabel: 'Use password',
-    });
-    
-    if (result.success) {
-      // In production, this would use stored credentials
-      Alert.alert('Success', 'Biometric authentication successful');
-    }
+  const handleBiometric = async () => {
+    const hasHw = await LocalAuthentication.hasHardwareAsync();
+    if (!hasHw) { Alert.alert('Biometric', 'Not available on this device'); return; }
+    const result = await LocalAuthentication.authenticateAsync({ promptMessage: 'Login to Here and Now' });
+    if (result.success) Alert.alert('Success', 'Please enter your credentials to complete sign in.');
+  };
+
+  const handleMetaLogin = () => {
+    Alert.alert('Meta Login', 'Redirecting to Meta OAuth. In production, this opens Facebook OAuth flow using App ID 602501115970826.');
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={{ flex: 1 }}
-      >
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.authContainer}>
-          <TouchableOpacity
-            testID="back-btn"
-            style={styles.backButton}
-            onPress={() => onNavigate('welcome')}
-          >
+          <TouchableOpacity testID="back-btn" style={styles.backButton} onPress={() => onNavigate('welcome')}>
             <Ionicons name="arrow-back" size={24} color={COLORS.text.primary} />
           </TouchableOpacity>
-          
           <Text style={styles.authTitle}>Welcome Back</Text>
           <Text style={styles.authSubtitle}>Sign in to continue your journey</Text>
-          
+
           <View style={styles.inputContainer}>
             <Text style={styles.inputLabel}>Email</Text>
-            <TextInput
-              testID="email-input"
-              style={styles.input}
-              placeholder="Enter your email"
-              placeholderTextColor={COLORS.text.muted}
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              autoCapitalize="none"
-            />
+            <TextInput testID="email-input" style={styles.input} placeholder="Enter your email"
+              placeholderTextColor={COLORS.text.muted} value={email} onChangeText={setEmail}
+              keyboardType="email-address" autoCapitalize="none" />
           </View>
-          
           <View style={styles.inputContainer}>
             <Text style={styles.inputLabel}>Password</Text>
-            <View style={styles.passwordContainer}>
-              <TextInput
-                testID="password-input"
-                style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                placeholder="Enter your password"
-                placeholderTextColor={COLORS.text.muted}
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry={!showPassword}
-              />
-              <TouchableOpacity
-                style={styles.eyeButton}
-                onPress={() => setShowPassword(!showPassword)}
-              >
-                <Ionicons
-                  name={showPassword ? 'eye-off' : 'eye'}
-                  size={24}
-                  color={COLORS.text.secondary}
-                />
-              </TouchableOpacity>
-            </View>
+            <TextInput testID="password-input" style={styles.input} placeholder="Enter password"
+              placeholderTextColor={COLORS.text.muted} value={password} onChangeText={setPassword} secureTextEntry />
           </View>
-          
-          <TouchableOpacity
-            testID="login-submit-btn"
-            style={[styles.primaryButton, loading && styles.disabledButton]}
-            onPress={handleLogin}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color={COLORS.text.inverse} />
-            ) : (
-              <Text style={styles.primaryButtonText}>Sign In</Text>
-            )}
+
+          <TouchableOpacity testID="login-submit-btn" style={[styles.primaryButton, loading && styles.disabledButton]}
+            onPress={handleLogin} disabled={loading}>
+            {loading ? <ActivityIndicator color={COLORS.text.inverse} /> : <Text style={styles.primaryButtonText}>Sign In</Text>}
           </TouchableOpacity>
-          
+
           <View style={styles.dividerContainer}>
-            <View style={styles.divider} />
-            <Text style={styles.dividerText}>or continue with</Text>
-            <View style={styles.divider} />
+            <View style={styles.divider} /><Text style={styles.dividerText}>or continue with</Text><View style={styles.divider} />
           </View>
-          
+
           <View style={styles.socialButtonsContainer}>
-            <TouchableOpacity testID="google-login-btn" style={styles.socialButton}>
+            <TouchableOpacity testID="google-login-btn" style={styles.socialButton}
+              onPress={() => Alert.alert('Google Sign-In', 'Firebase Google Auth integration ready')}>
               <Ionicons name="logo-google" size={24} color={COLORS.text.primary} />
             </TouchableOpacity>
-            <TouchableOpacity testID="apple-login-btn" style={styles.socialButton}>
+            <TouchableOpacity testID="apple-login-btn" style={styles.socialButton}
+              onPress={() => Alert.alert('Apple Sign-In', 'Firebase Apple Auth integration ready')}>
               <Ionicons name="logo-apple" size={24} color={COLORS.text.primary} />
             </TouchableOpacity>
-            <TouchableOpacity testID="biometric-login-btn" style={styles.socialButton} onPress={handleBiometricLogin}>
+            <TouchableOpacity testID="meta-login-btn" style={[styles.socialButton, { borderColor: '#4267B2' }]}
+              onPress={handleMetaLogin}>
+              <Ionicons name="logo-facebook" size={24} color="#4267B2" />
+            </TouchableOpacity>
+            <TouchableOpacity testID="biometric-login-btn" style={styles.socialButton} onPress={handleBiometric}>
               <Ionicons name="finger-print" size={24} color={COLORS.text.primary} />
             </TouchableOpacity>
           </View>
-          
-          <TouchableOpacity
-            testID="register-link"
-            style={styles.linkButton}
-            onPress={() => onNavigate('register')}
-          >
-            <Text style={styles.linkText}>
-              Don't have an account? <Text style={styles.linkTextHighlight}>Sign Up</Text>
-            </Text>
+
+          <TouchableOpacity testID="register-link" style={styles.linkButton} onPress={() => onNavigate('register')}>
+            <Text style={styles.linkText}>Don't have an account? <Text style={styles.linkTextHighlight}>Sign Up</Text></Text>
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -385,8 +282,7 @@ const LoginScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ onNav
   );
 };
 
-// Register Screen
-const RegisterScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ onNavigate }) => {
+const RegisterScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate }) => {
   const { register } = useAuth();
   const [firstName, setFirstName] = useState('');
   const [email, setEmail] = useState('');
@@ -394,119 +290,48 @@ const RegisterScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ on
   const [loading, setLoading] = useState(false);
 
   const handleRegister = async () => {
-    if (!firstName || !email || !password) {
-      Alert.alert('Error', 'Please fill in all fields');
-      return;
-    }
-    
-    if (password.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters');
-      return;
-    }
-    
+    if (!firstName || !email || !password) { Alert.alert('Error', 'Please fill all fields'); return; }
+    if (password.length < 6) { Alert.alert('Error', 'Password must be 6+ chars'); return; }
     setLoading(true);
-    try {
-      await register(email, password, firstName);
-    } catch (error: any) {
-      Alert.alert('Registration Failed', error.message || 'Please try again');
-    } finally {
-      setLoading(false);
-    }
+    try { await register(email, password, firstName); }
+    catch (e: any) { Alert.alert('Registration Failed', e.message); }
+    finally { setLoading(false); }
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={{ flex: 1 }}
-      >
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.authContainer}>
-          <TouchableOpacity
-            testID="back-btn"
-            style={styles.backButton}
-            onPress={() => onNavigate('welcome')}
-          >
+          <TouchableOpacity testID="back-btn" style={styles.backButton} onPress={() => onNavigate('welcome')}>
             <Ionicons name="arrow-back" size={24} color={COLORS.text.primary} />
           </TouchableOpacity>
-          
           <Text style={styles.authTitle}>Create Account</Text>
-          <Text style={styles.authSubtitle}>Start your journey to meaningful connections</Text>
-          
+          <Text style={styles.authSubtitle}>Start finding love here and now</Text>
+
           <View style={styles.inputContainer}>
             <Text style={styles.inputLabel}>First Name</Text>
-            <TextInput
-              testID="firstname-input"
-              style={styles.input}
-              placeholder="Enter your first name"
-              placeholderTextColor={COLORS.text.muted}
-              value={firstName}
-              onChangeText={setFirstName}
-            />
+            <TextInput testID="firstname-input" style={styles.input} placeholder="Your first name"
+              placeholderTextColor={COLORS.text.muted} value={firstName} onChangeText={setFirstName} />
           </View>
-          
           <View style={styles.inputContainer}>
             <Text style={styles.inputLabel}>Email</Text>
-            <TextInput
-              testID="email-input"
-              style={styles.input}
-              placeholder="Enter your email"
-              placeholderTextColor={COLORS.text.muted}
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              autoCapitalize="none"
-            />
+            <TextInput testID="email-input" style={styles.input} placeholder="you@example.com"
+              placeholderTextColor={COLORS.text.muted} value={email} onChangeText={setEmail}
+              keyboardType="email-address" autoCapitalize="none" />
           </View>
-          
           <View style={styles.inputContainer}>
             <Text style={styles.inputLabel}>Password</Text>
-            <TextInput
-              testID="password-input"
-              style={styles.input}
-              placeholder="Create a password"
-              placeholderTextColor={COLORS.text.muted}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-            />
+            <TextInput testID="password-input" style={styles.input} placeholder="Create a password"
+              placeholderTextColor={COLORS.text.muted} value={password} onChangeText={setPassword} secureTextEntry />
           </View>
-          
-          <TouchableOpacity
-            testID="register-submit-btn"
-            style={[styles.primaryButton, loading && styles.disabledButton]}
-            onPress={handleRegister}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color={COLORS.text.inverse} />
-            ) : (
-              <Text style={styles.primaryButtonText}>Create Account</Text>
-            )}
+
+          <TouchableOpacity testID="register-submit-btn" style={[styles.primaryButton, loading && styles.disabledButton]}
+            onPress={handleRegister} disabled={loading}>
+            {loading ? <ActivityIndicator color={COLORS.text.inverse} /> : <Text style={styles.primaryButtonText}>Create Account</Text>}
           </TouchableOpacity>
-          
-          <View style={styles.dividerContainer}>
-            <View style={styles.divider} />
-            <Text style={styles.dividerText}>or continue with</Text>
-            <View style={styles.divider} />
-          </View>
-          
-          <View style={styles.socialButtonsContainer}>
-            <TouchableOpacity testID="google-register-btn" style={styles.socialButton}>
-              <Ionicons name="logo-google" size={24} color={COLORS.text.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity testID="apple-register-btn" style={styles.socialButton}>
-              <Ionicons name="logo-apple" size={24} color={COLORS.text.primary} />
-            </TouchableOpacity>
-          </View>
-          
-          <TouchableOpacity
-            testID="login-link"
-            style={styles.linkButton}
-            onPress={() => onNavigate('login')}
-          >
-            <Text style={styles.linkText}>
-              Already have an account? <Text style={styles.linkTextHighlight}>Sign In</Text>
-            </Text>
+
+          <TouchableOpacity testID="login-link" style={styles.linkButton} onPress={() => onNavigate('login')}>
+            <Text style={styles.linkText}>Already have an account? <Text style={styles.linkTextHighlight}>Sign In</Text></Text>
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -515,7 +340,919 @@ const RegisterScreen: React.FC<{ onNavigate: (screen: string) => void }> = ({ on
   );
 };
 
-// Main App (Dashboard)
+// ==================== PROFILE EDITOR (30 FIELDS) ====================
+const MEMBER_TYPES = [
+  { id: 'gamer', label: '🎮 Gamer' },
+  { id: 'workout_junkie', label: '💪 Workout Junkie' },
+  { id: 'avid_reader', label: '📚 Avid Reader' },
+  { id: 'world_traveler', label: '✈️ World Traveler' },
+  { id: 'foodie', label: '🍴 Foodie' },
+  { id: 'music_lover', label: '🎵 Music Lover' },
+  { id: 'outdoor_adventurer', label: '🏔️ Outdoor Adventurer' },
+  { id: 'creative_artist', label: '🎨 Creative Artist' },
+  { id: 'tech_enthusiast', label: '💻 Tech Enthusiast' },
+  { id: 'movie_buff', label: '🎬 Movie Buff' },
+];
+
+const CAPTIONS = [
+  { id: 'me heading to the gym', label: 'Me heading to the gym' },
+  { id: 'me getting comfy for some binging', label: 'Me getting comfy for some binging' },
+  { id: 'me everyday running errands', label: 'Me everyday running errands' },
+];
+
+const ProfileEditorScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { user, token, refreshUser } = useAuth();
+  const [saving, setSaving] = useState(false);
+  const [conversationStarters, setConversationStarters] = useState<string[]>([]);
+  const [form, setForm] = useState<any>({
+    first_name: user?.first_name || '',
+    last_name: user?.last_name || '',
+    age: user?.age?.toString() || '',
+    gender: user?.gender || '',
+    looking_for: user?.looking_for || '',
+    height: user?.height || '',
+    body_type: user?.body_type || '',
+    ethnicity: user?.ethnicity || '',
+    religion: user?.religion || '',
+    education: user?.education || '',
+    occupation: user?.occupation || '',
+    company: user?.company || '',
+    income_range: user?.income_range || '',
+    bio: user?.bio || '',
+    favorite_music: user?.favorite_music || '',
+    favorite_movies: user?.favorite_movies || '',
+    favorite_books: user?.favorite_books || '',
+    favorite_foods: user?.favorite_foods || '',
+    zodiac_sign: user?.zodiac_sign || '',
+    drinking: user?.drinking || '',
+    smoking: user?.smoking || '',
+    kids: user?.kids || '',
+    pets: user?.pets || '',
+    relationship_goal: user?.relationship_goal || '',
+    walking_speed: user?.walking_speed?.toString() || '',
+    running_speed: user?.running_speed?.toString() || '',
+    fitness_level: user?.fitness_level || '',
+    caption_type: user?.caption_type || 'me everyday running errands',
+    conversation_question: user?.conversation_starter?.question || '',
+    conversation_answer: user?.conversation_starter?.answer || '',
+    primary_photo: user?.primary_photo || '',
+    member_types: user?.member_types || [],
+  });
+
+  useEffect(() => {
+    api.request('/conversation-starters', {}, token).then(d => setConversationStarters(d.questions || []));
+  }, [token]);
+
+  const pickImage = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.5, base64: true, allowsEditing: true, aspect: [1, 1],
+    });
+    if (!result.canceled && result.assets[0]) {
+      setForm({ ...form, primary_photo: `data:image/jpeg;base64,${result.assets[0].base64}` });
+    }
+  };
+
+  const toggleMemberType = (type: string) => {
+    const current = form.member_types || [];
+    setForm({
+      ...form,
+      member_types: current.includes(type) ? current.filter((t: string) => t !== type) : [...current, type],
+    });
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const payload: any = { ...form };
+      if (payload.age) payload.age = parseInt(payload.age);
+      if (payload.walking_speed) payload.walking_speed = parseFloat(payload.walking_speed);
+      if (payload.running_speed) payload.running_speed = parseFloat(payload.running_speed);
+      if (form.conversation_question) {
+        payload.conversation_starter = { question: form.conversation_question, answer: form.conversation_answer || '' };
+      }
+      delete payload.conversation_question;
+      delete payload.conversation_answer;
+
+      await api.request('/users/me', { method: 'PUT', body: JSON.stringify(payload) }, token);
+      await refreshUser();
+      Alert.alert('Saved', 'Profile updated successfully');
+      onClose();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const renderField = (label: string, key: string, opts: any = {}) => (
+    <View style={styles.inputContainer} key={key}>
+      <Text style={styles.inputLabel}>{label}</Text>
+      <TextInput
+        testID={`field-${key}`}
+        style={[styles.input, opts.multiline && { height: 100, textAlignVertical: 'top' }]}
+        placeholder={opts.placeholder || label}
+        placeholderTextColor={COLORS.text.muted}
+        value={form[key]}
+        onChangeText={(v) => setForm({ ...form, [key]: v })}
+        keyboardType={opts.keyboardType || 'default'}
+        multiline={opts.multiline}
+      />
+    </View>
+  );
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-editor-btn" onPress={onClose}>
+          <Ionicons name="close" size={28} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Edit Profile</Text>
+        <TouchableOpacity testID="save-profile-btn" onPress={handleSave} disabled={saving}>
+          {saving ? <ActivityIndicator color={COLORS.brand.primary} /> : <Text style={styles.saveText}>Save</Text>}
+        </TouchableOpacity>
+      </View>
+
+      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+        {/* Photo */}
+        <Text style={styles.sectionHeader}>Primary Photo</Text>
+        <TouchableOpacity testID="upload-photo-btn" style={styles.photoUpload} onPress={pickImage}>
+          {form.primary_photo ? (
+            <Image source={{ uri: form.primary_photo }} style={styles.uploadedPhoto} />
+          ) : (
+            <View style={styles.photoPlaceholder}>
+              <Ionicons name="camera" size={40} color={COLORS.brand.primary} />
+              <Text style={styles.photoPlaceholderText}>Tap to upload photo</Text>
+            </View>
+          )}
+        </TouchableOpacity>
+
+        {/* Caption */}
+        <Text style={styles.sectionHeader}>Your Caption</Text>
+        {CAPTIONS.map(cap => (
+          <TouchableOpacity
+            key={cap.id}
+            testID={`caption-${cap.id.replace(/ /g, '-')}`}
+            style={[styles.optionRow, form.caption_type === cap.id && styles.optionRowActive]}
+            onPress={() => setForm({ ...form, caption_type: cap.id })}
+          >
+            <Text style={[styles.optionText, form.caption_type === cap.id && styles.optionTextActive]}>
+              {cap.label}
+            </Text>
+            {form.caption_type === cap.id && <Ionicons name="checkmark-circle" size={22} color={COLORS.brand.primary} />}
+          </TouchableOpacity>
+        ))}
+
+        {/* Conversation Starter */}
+        <Text style={styles.sectionHeader}>Conversation Starter</Text>
+        <Text style={styles.sectionHint}>Pick a question and answer it</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+          {conversationStarters.map(q => (
+            <TouchableOpacity
+              key={q}
+              style={[styles.chip, form.conversation_question === q && styles.chipActive]}
+              onPress={() => setForm({ ...form, conversation_question: q })}
+            >
+              <Text style={[styles.chipText, form.conversation_question === q && styles.chipTextActive]}>
+                {q.length > 30 ? q.substring(0, 30) + '...' : q}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        {renderField('Your Answer', 'conversation_answer', { multiline: true })}
+
+        {/* Member Types */}
+        <Text style={styles.sectionHeader}>I am a...</Text>
+        <View style={styles.tagsGrid}>
+          {MEMBER_TYPES.map(t => (
+            <TouchableOpacity
+              key={t.id}
+              testID={`membertype-${t.id}`}
+              style={[styles.memberTag, form.member_types.includes(t.id) && styles.memberTagActive]}
+              onPress={() => toggleMemberType(t.id)}
+            >
+              <Text style={[styles.memberTagText, form.member_types.includes(t.id) && styles.memberTagTextActive]}>
+                {t.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Basic Info */}
+        <Text style={styles.sectionHeader}>Basic Info</Text>
+        {renderField('First Name', 'first_name')}
+        {renderField('Last Name', 'last_name')}
+        {renderField('Age', 'age', { keyboardType: 'numeric' })}
+        {renderField('Gender', 'gender')}
+        {renderField('Looking For', 'looking_for')}
+        {renderField('Height', 'height', { placeholder: "e.g. 5'10\"" })}
+        {renderField('Body Type', 'body_type')}
+        {renderField('Ethnicity', 'ethnicity')}
+        {renderField('Religion', 'religion')}
+
+        {/* Work & Education */}
+        <Text style={styles.sectionHeader}>Work & Education</Text>
+        {renderField('Education', 'education')}
+        {renderField('Occupation', 'occupation')}
+        {renderField('Company', 'company')}
+        {renderField('Income Range', 'income_range')}
+
+        {/* Lifestyle */}
+        <Text style={styles.sectionHeader}>Lifestyle</Text>
+        {renderField('Drinking', 'drinking', { placeholder: 'Never / Occasionally / Often' })}
+        {renderField('Smoking', 'smoking', { placeholder: 'Never / Sometimes / Yes' })}
+        {renderField('Kids', 'kids', { placeholder: 'None / Have / Want' })}
+        {renderField('Pets', 'pets')}
+        {renderField('Zodiac Sign', 'zodiac_sign')}
+        {renderField('Relationship Goal', 'relationship_goal')}
+
+        {/* Fitness */}
+        <Text style={styles.sectionHeader}>Fitness & Activity</Text>
+        {renderField('Fitness Level', 'fitness_level')}
+        {renderField('Walking Speed (mph)', 'walking_speed', { keyboardType: 'numeric' })}
+        {renderField('Running Speed (mph)', 'running_speed', { keyboardType: 'numeric' })}
+
+        {/* Favorites */}
+        <Text style={styles.sectionHeader}>Favorites</Text>
+        {renderField('Favorite Music', 'favorite_music')}
+        {renderField('Favorite Movies', 'favorite_movies')}
+        {renderField('Favorite Books', 'favorite_books')}
+        {renderField('Favorite Foods', 'favorite_foods')}
+
+        {/* Bio */}
+        <Text style={styles.sectionHeader}>About You</Text>
+        {renderField('Bio', 'bio', { multiline: true })}
+      </ScrollView>
+    </SafeAreaView>
+  );
+};
+
+// ==================== VERIFICATION SCREEN ====================
+const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { token, refreshUser, user } = useAuth();
+  const [idPhoto, setIdPhoto] = useState<string | null>(null);
+  const [selfie, setSelfie] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const pickPhoto = async (setter: (v: string) => void) => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.5, base64: true, allowsEditing: true });
+    if (!result.canceled && result.assets[0]) {
+      setter(`data:image/jpeg;base64,${result.assets[0].base64}`);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!idPhoto || !selfie) { Alert.alert('Both photos required'); return; }
+    setSubmitting(true);
+    try {
+      await api.request('/verify/id', {
+        method: 'POST',
+        body: JSON.stringify({ id_photo: idPhoto, selfie_photo: selfie }),
+      }, token);
+      await refreshUser();
+      Alert.alert('Verified!', 'Your identity has been verified ✓');
+      onClose();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMetaVerify = async () => {
+    Alert.alert(
+      'Meta Verification',
+      'This will open Facebook OAuth. For demo, tap OK to simulate verified check.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'OK', onPress: async () => {
+            setSubmitting(true);
+            try {
+              await api.request('/verify/meta', {
+                method: 'POST',
+                body: JSON.stringify({ access_token: 'demo_meta_token' }),
+              }, token);
+              await refreshUser();
+              Alert.alert('Meta Check', 'Account verification checked');
+            } catch (e: any) {
+              Alert.alert('Not Verified', 'Your Meta account is not verified, or OAuth needs real token');
+            } finally { setSubmitting(false); }
+          }
+        }
+      ]
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-verify-btn" onPress={onClose}>
+          <Ionicons name="close" size={28} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Get Verified</Text>
+        <View style={{ width: 28 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={{ padding: 20 }}>
+        <View style={styles.verifyCard}>
+          <Ionicons name="shield-checkmark" size={48} color={COLORS.brand.primary} />
+          <Text style={styles.verifyTitle}>Current Status</Text>
+          <Text style={styles.verifyStatus}>
+            {user?.verification_status === 'verified' ? '✓ ID Verified' :
+             user?.verification_status === 'meta_verified' ? '✓ Meta Verified' :
+             user?.verification_status === 'pending' ? '⏳ Pending' : 'Unverified'}
+          </Text>
+        </View>
+
+        <Text style={styles.sectionHeader}>Photo ID Verification</Text>
+        <Text style={styles.sectionHint}>Upload a photo of your ID and a selfie. We'll verify they match.</Text>
+
+        <View style={styles.verifyPhotoRow}>
+          <TouchableOpacity testID="pick-id-btn" style={styles.verifyPhotoBox} onPress={() => pickPhoto(setIdPhoto)}>
+            {idPhoto ? <Image source={{ uri: idPhoto }} style={styles.verifyPhoto} /> : (
+              <>
+                <Ionicons name="card" size={36} color={COLORS.brand.primary} />
+                <Text style={styles.verifyPhotoLabel}>ID Photo</Text>
+              </>
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity testID="pick-selfie-btn" style={styles.verifyPhotoBox} onPress={() => pickPhoto(setSelfie)}>
+            {selfie ? <Image source={{ uri: selfie }} style={styles.verifyPhoto} /> : (
+              <>
+                <Ionicons name="person" size={36} color={COLORS.brand.primary} />
+                <Text style={styles.verifyPhotoLabel}>Selfie</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        <TouchableOpacity
+          testID="submit-verify-btn"
+          style={[styles.primaryButton, (!idPhoto || !selfie || submitting) && styles.disabledButton]}
+          onPress={handleSubmit}
+          disabled={!idPhoto || !selfie || submitting}
+        >
+          {submitting ? <ActivityIndicator color={COLORS.text.inverse} /> : <Text style={styles.primaryButtonText}>Submit for Verification</Text>}
+        </TouchableOpacity>
+
+        <View style={styles.dividerContainer}>
+          <View style={styles.divider} /><Text style={styles.dividerText}>or</Text><View style={styles.divider} />
+        </View>
+
+        <Text style={styles.sectionHeader}>Meta Verified</Text>
+        <Text style={styles.sectionHint}>If you have Meta Verified on Facebook, link your account for an instant badge.</Text>
+
+        <TouchableOpacity
+          testID="meta-verify-btn"
+          style={[styles.primaryButton, { backgroundColor: '#4267B2' }]}
+          onPress={handleMetaVerify}
+        >
+          <Ionicons name="logo-facebook" size={20} color="#fff" />
+          <Text style={[styles.primaryButtonText, { color: '#fff', marginLeft: 8 }]}>Verify with Meta</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    </SafeAreaView>
+  );
+};
+
+// ==================== VENUE / CHECK-IN SCREEN ====================
+const VenueCheckInScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { token, user } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [venues, setVenues] = useState<any[]>([]);
+  const [events, setEvents] = useState<any[]>([]);
+  const [category, setCategory] = useState('coffee_shop');
+  const [userLocation, setUserLocation] = useState<{ lat: number; lon: number } | null>(null);
+  const [activeCheckin, setActiveCheckin] = useState<any>(null);
+  const [tab, setTab] = useState<'venues' | 'events'>('venues');
+
+  const categories = [
+    { id: 'coffee_shop', label: 'Coffee', icon: 'cafe' },
+    { id: 'bar', label: 'Bars', icon: 'wine' },
+    { id: 'restaurant', label: 'Dining', icon: 'restaurant' },
+    { id: 'park', label: 'Parks', icon: 'leaf' },
+    { id: 'athletic_field', label: 'Athletic', icon: 'fitness' },
+    { id: 'shopping_mall', label: 'Shopping', icon: 'bag' },
+    { id: 'amusement_park', label: 'Fun', icon: 'happy' },
+    { id: 'concert_venue', label: 'Concerts', icon: 'musical-notes' },
+  ];
+
+  useEffect(() => { loadData(); }, [category]);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      let loc = user?.location ? { lat: user.location.latitude, lon: user.location.longitude } : null;
+      if (Platform.OS !== 'web') {
+        try {
+          const perm = await Location.requestForegroundPermissionsAsync();
+          if (perm.status === 'granted') {
+            const pos = await Location.getCurrentPositionAsync({});
+            loc = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+          }
+        } catch { }
+      }
+      if (!loc) loc = { lat: 40.7128, lon: -74.0060 };  // fallback NYC
+      setUserLocation(loc);
+
+      const [venuesRes, eventsRes, activeRes] = await Promise.all([
+        api.request(`/venues/nearby?latitude=${loc.lat}&longitude=${loc.lon}&radius=5000&category=${category}`, {}, token),
+        api.request(`/events/nearby?latitude=${loc.lat}&longitude=${loc.lon}&radius=25`, {}, token),
+        api.request('/checkins/active', {}, token).catch(() => null),
+      ]);
+
+      setVenues(venuesRes.venues || []);
+      setEvents(eventsRes.events || []);
+      setActiveCheckin(activeRes);
+    } catch (e: any) {
+      console.log('Load error', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCheckIn = async (venue: any, isEvent: boolean = false) => {
+    if (!userLocation) { Alert.alert('Location needed'); return; }
+    // Distance check
+    const distance = venue.distance || 0;
+    if (distance > 0.1) {
+      Alert.alert(
+        'Too Far',
+        `You need to be within 0.1 miles to check in. You are ${distance} miles away.`
+      );
+      return;
+    }
+    try {
+      await api.request('/checkin', {
+        method: 'POST',
+        body: JSON.stringify({
+          venue_id: isEvent ? null : venue.id,
+          event_id: isEvent ? venue.event_id : null,
+          venue_name: venue.name,
+          latitude: venue.latitude,
+          longitude: venue.longitude,
+        }),
+      }, token);
+      Alert.alert('Checked In!', `You're now at ${venue.name}`);
+      loadData();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const handleCheckOut = async () => {
+    try {
+      await api.request('/checkout', { method: 'POST' }, token);
+      Alert.alert('Checked Out');
+      loadData();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const data = tab === 'venues' ? venues : events;
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-venue-btn" onPress={onClose}>
+          <Ionicons name="close" size={28} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Check In Now?</Text>
+        <View style={{ width: 28 }} />
+      </View>
+
+      {activeCheckin && (
+        <View style={styles.activeCheckinCard}>
+          <Ionicons name="location" size={20} color={COLORS.brand.primary} />
+          <Text style={styles.activeCheckinText}>Checked in at {activeCheckin.venue_name}</Text>
+          <TouchableOpacity testID="checkout-btn" onPress={handleCheckOut}>
+            <Text style={styles.checkoutText}>Check Out</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {userLocation && (
+        <View style={styles.locationBanner}>
+          <Ionicons name="navigate" size={16} color={COLORS.brand.primary} />
+          <Text style={styles.locationText}>
+            Your location: {userLocation.lat.toFixed(4)}, {userLocation.lon.toFixed(4)}
+          </Text>
+        </View>
+      )}
+
+      {/* Tabs */}
+      <View style={styles.subTabs}>
+        <TouchableOpacity
+          testID="sub-tab-venues"
+          style={[styles.subTab, tab === 'venues' && styles.subTabActive]}
+          onPress={() => setTab('venues')}>
+          <Text style={[styles.subTabText, tab === 'venues' && styles.subTabTextActive]}>Venues</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          testID="sub-tab-events"
+          style={[styles.subTab, tab === 'events' && styles.subTabActive]}
+          onPress={() => setTab('events')}>
+          <Text style={[styles.subTabText, tab === 'events' && styles.subTabTextActive]}>Events</Text>
+        </TouchableOpacity>
+      </View>
+
+      {tab === 'venues' && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
+          {categories.map(c => (
+            <TouchableOpacity
+              key={c.id}
+              testID={`cat-${c.id}`}
+              style={[styles.catChip, category === c.id && styles.catChipActive]}
+              onPress={() => setCategory(c.id)}>
+              <Ionicons name={c.icon as any} size={16} color={category === c.id ? COLORS.text.inverse : COLORS.text.primary} />
+              <Text style={[styles.catChipText, category === c.id && styles.catChipTextActive]}>{c.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
+
+      {loading ? (
+        <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 40 }} />
+      ) : data.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="search" size={48} color={COLORS.text.muted} />
+          <Text style={styles.emptyTitle}>No {tab} found nearby</Text>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 16 }}>
+          {data.map((item, idx) => (
+            <View key={item.id || idx} style={styles.venueCard} testID={`venue-item-${idx}`}>
+              {item.photo_url || item.image_url ? (
+                <Image source={{ uri: item.photo_url || item.image_url }} style={styles.venueImage} />
+              ) : (
+                <View style={[styles.venueImage, styles.placeholderImage]}>
+                  <Ionicons name={tab === 'events' ? 'calendar' : 'location'} size={36} color={COLORS.text.muted} />
+                </View>
+              )}
+              <View style={styles.venueInfo}>
+                <Text style={styles.venueName}>{item.name}</Text>
+                {item.venue_name && <Text style={styles.venueSub}>@ {item.venue_name}</Text>}
+                {item.address && <Text style={styles.venueSub}>{item.address}</Text>}
+                {item.start_date && <Text style={styles.venueSub}>📅 {item.start_date}</Text>}
+                <View style={styles.venueFooter}>
+                  <Text style={styles.venueDistance}>
+                    <Ionicons name="location" size={12} /> {item.distance} mi
+                  </Text>
+                  {item.rating && <Text style={styles.venueRating}>⭐ {item.rating}</Text>}
+                </View>
+                <TouchableOpacity
+                  testID={`checkin-venue-${idx}`}
+                  style={[styles.checkinBtn, item.distance > 0.1 && { opacity: 0.4 }]}
+                  onPress={() => handleCheckIn(item, tab === 'events')}>
+                  <Ionicons name="checkmark-circle" size={16} color={COLORS.text.inverse} />
+                  <Text style={styles.checkinBtnText}>
+                    {item.distance > 0.1 ? 'Too Far' : 'Check In'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))}
+        </ScrollView>
+      )}
+    </SafeAreaView>
+  );
+};
+
+// ==================== CHAT SCREEN WITH KLIPY GIFS ====================
+const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onClose }) => {
+  const { token, user } = useAuth();
+  const [messages, setMessages] = useState<any[]>([]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [showGifs, setShowGifs] = useState(false);
+  const [gifQuery, setGifQuery] = useState('');
+  const [gifs, setGifs] = useState<any[]>([]);
+  const [gifLoading, setGifLoading] = useState(false);
+  const listRef = useRef<ScrollView>(null);
+
+  useEffect(() => { loadMessages(); }, []);
+
+  const loadMessages = async () => {
+    try {
+      const msgs = await api.request(`/matches/${match.match_id}/messages`, {}, token);
+      setMessages(msgs);
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sendMessage = async (content: string, contentType: string = 'text', gifUrl?: string) => {
+    if (!content && !gifUrl) return;
+    try {
+      const msg = await api.request(`/matches/${match.match_id}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          match_id: match.match_id,
+          receiver_id: match.user.id,
+          content: content || 'Sent a GIF',
+          content_type: contentType,
+          gif_url: gifUrl,
+        }),
+      }, token);
+      setMessages([...messages, msg]);
+      setInput('');
+      setShowGifs(false);
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const loadGifs = async (query: string = '') => {
+    setGifLoading(true);
+    try {
+      const endpoint = query ? `/gifs/search?query=${encodeURIComponent(query)}&limit=20` : `/gifs/trending?limit=20`;
+      const data = await api.request(endpoint, {}, token);
+      const gifList = data.data?.data || data.gifs || [];
+      setGifs(Array.isArray(gifList) ? gifList : []);
+    } catch {
+      setGifs([]);
+    } finally {
+      setGifLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showGifs) loadGifs(gifQuery);
+  }, [showGifs]);
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.chatHeader}>
+        <TouchableOpacity testID="back-chat-btn" onPress={onClose}>
+          <Ionicons name="arrow-back" size={24} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        {match.user.primary_photo ? (
+          <Image source={{ uri: match.user.primary_photo }} style={styles.chatAvatar} />
+        ) : (
+          <View style={[styles.chatAvatar, styles.placeholderImage]}>
+            <Ionicons name="person" size={20} color={COLORS.text.muted} />
+          </View>
+        )}
+        <Text style={styles.chatName}>{match.user.first_name}</Text>
+        <View style={{ flex: 1 }} />
+        <View style={styles.spicyBadge}>
+          <Ionicons name="flame" size={14} color={COLORS.brand.secondary} />
+          <Text style={styles.spicyBadgeText}>Spicy</Text>
+        </View>
+      </View>
+
+      {loading ? (
+        <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 40 }} />
+      ) : (
+        <ScrollView ref={listRef} contentContainerStyle={{ padding: 16 }}>
+          {messages.length === 0 && (
+            <Text style={styles.emptyTitle}>Say hi 👋</Text>
+          )}
+          {messages.map((msg, i) => {
+            const isMe = msg.sender_id === user?.id;
+            return (
+              <View key={msg.id || i} style={[styles.messageRow, isMe && styles.messageRowMe]}>
+                <View style={[styles.messageBubble, isMe ? styles.messageBubbleMe : styles.messageBubbleThem]}>
+                  {msg.content_type === 'gif' && msg.gif_url ? (
+                    <Image source={{ uri: msg.gif_url }} style={styles.messageGif} />
+                  ) : (
+                    <Text style={[styles.messageText, isMe && styles.messageTextMe]}>{msg.content}</Text>
+                  )}
+                </View>
+              </View>
+            );
+          })}
+        </ScrollView>
+      )}
+
+      {showGifs && (
+        <View style={styles.gifPanel}>
+          <View style={styles.gifSearchRow}>
+            <TextInput
+              testID="gif-search-input"
+              style={[styles.input, { flex: 1, marginBottom: 0 }]}
+              placeholder="Search GIFs..."
+              placeholderTextColor={COLORS.text.muted}
+              value={gifQuery}
+              onChangeText={setGifQuery}
+              onSubmitEditing={() => loadGifs(gifQuery)}
+            />
+            <TouchableOpacity testID="gif-search-btn" style={styles.gifSearchBtn} onPress={() => loadGifs(gifQuery)}>
+              <Ionicons name="search" size={20} color={COLORS.text.primary} />
+            </TouchableOpacity>
+          </View>
+          {gifLoading ? <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 20 }} /> : (
+            <FlatList
+              data={gifs}
+              numColumns={3}
+              keyExtractor={(_, i) => String(i)}
+              contentContainerStyle={{ padding: 8 }}
+              renderItem={({ item, index }) => {
+                const gifUrl = item.url || item.gif?.url || item.images?.fixed_height?.url;
+                return (
+                  <TouchableOpacity
+                    testID={`gif-${index}`}
+                    style={styles.gifItem}
+                    onPress={() => sendMessage('', 'gif', gifUrl)}>
+                    {gifUrl ? <Image source={{ uri: gifUrl }} style={styles.gifThumb} /> : (
+                      <View style={[styles.gifThumb, styles.placeholderImage]}>
+                        <Ionicons name="image" size={24} color={COLORS.text.muted} />
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                );
+              }}
+              ListEmptyComponent={<Text style={styles.emptyTitle}>No GIFs found. Try trending!</Text>}
+            />
+          )}
+        </View>
+      )}
+
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.chatInputRow}>
+          <TouchableOpacity testID="toggle-gifs-btn" style={styles.gifBtn} onPress={() => setShowGifs(!showGifs)}>
+            <Ionicons name={showGifs ? 'close' : 'happy'} size={24} color={COLORS.brand.primary} />
+          </TouchableOpacity>
+          <TextInput
+            testID="message-input"
+            style={styles.chatInput}
+            placeholder="Type a message..."
+            placeholderTextColor={COLORS.text.muted}
+            value={input}
+            onChangeText={setInput}
+            multiline
+          />
+          <TouchableOpacity testID="send-btn" style={styles.sendBtn} onPress={() => sendMessage(input)}>
+            <Ionicons name="send" size={20} color={COLORS.text.inverse} />
+          </TouchableOpacity>
+        </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+};
+
+// ==================== TRIVIA GAMES SCREEN ====================
+const TriviaGamesScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { token } = useAuth();
+  const [gameType, setGameType] = useState<'general' | 'music' | null>(null);
+  const [questions, setQuestions] = useState<any[]>([]);
+  const [currentQ, setCurrentQ] = useState(0);
+  const [score, setScore] = useState(0);
+  const [userAnswer, setUserAnswer] = useState('');
+  const [showAnswer, setShowAnswer] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [finished, setFinished] = useState(false);
+
+  const startGame = async (type: 'general' | 'music') => {
+    setLoading(true);
+    setGameType(type);
+    setCurrentQ(0);
+    setScore(0);
+    setFinished(false);
+    try {
+      const endpoint = type === 'general' ? '/games/trivia?count=5' : '/games/music-trivia';
+      const data = await api.request(endpoint, {}, token);
+      const qs = type === 'general' ? data.questions : data.trivia;
+      setQuestions(qs || []);
+    } catch (e: any) {
+      Alert.alert('Error loading game', e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const checkAnswer = () => {
+    const correct = questions[currentQ].answer?.toString().toLowerCase().trim();
+    const user = userAnswer.toLowerCase().trim();
+    if (user && (correct.includes(user) || user.includes(correct))) {
+      setScore(score + 1);
+    }
+    setShowAnswer(true);
+  };
+
+  const nextQuestion = () => {
+    setShowAnswer(false);
+    setUserAnswer('');
+    if (currentQ + 1 >= questions.length) {
+      setFinished(true);
+    } else {
+      setCurrentQ(currentQ + 1);
+    }
+  };
+
+  if (gameType === null) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.modalHeader}>
+          <TouchableOpacity testID="close-games-btn" onPress={onClose}>
+            <Ionicons name="close" size={28} color={COLORS.text.primary} />
+          </TouchableOpacity>
+          <Text style={styles.modalTitle}>Trivia Games</Text>
+          <View style={{ width: 28 }} />
+        </View>
+        <View style={{ padding: 20 }}>
+          <Text style={styles.sectionHint}>Challenge your matches with trivia!</Text>
+          <TouchableOpacity testID="game-general-btn" style={styles.gameCard} onPress={() => startGame('general')}>
+            <Ionicons name="bulb" size={48} color={COLORS.brand.primary} />
+            <Text style={styles.gameCardTitle}>General Trivia</Text>
+            <Text style={styles.gameCardSub}>Powered by jService - 5 questions</Text>
+          </TouchableOpacity>
+          <TouchableOpacity testID="game-music-btn" style={styles.gameCard} onPress={() => startGame('music')}>
+            <Ionicons name="musical-notes" size={48} color={COLORS.brand.primary} />
+            <Text style={styles.gameCardTitle}>Music Trivia</Text>
+            <Text style={styles.gameCardSub}>Powered by TheAudioDB</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (loading) {
+    return (
+      <SafeAreaView style={[styles.container, styles.centerContent]}>
+        <ActivityIndicator size="large" color={COLORS.brand.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  if (finished || questions.length === 0) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.modalHeader}>
+          <TouchableOpacity onPress={onClose}><Ionicons name="close" size={28} color={COLORS.text.primary} /></TouchableOpacity>
+          <Text style={styles.modalTitle}>Game Over</Text>
+          <View style={{ width: 28 }} />
+        </View>
+        <View style={styles.centerContent}>
+          <Ionicons name="trophy" size={80} color={COLORS.brand.primary} />
+          <Text style={styles.scoreTitle}>{score} / {questions.length}</Text>
+          <Text style={styles.scoreSub}>
+            {score === questions.length ? 'Perfect! 🎉' : score >= questions.length / 2 ? 'Good job! 👏' : 'Keep practicing!'}
+          </Text>
+          <TouchableOpacity style={styles.primaryButton} onPress={() => setGameType(null)}>
+            <Text style={styles.primaryButtonText}>Play Again</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const q = questions[currentQ];
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity onPress={() => setGameType(null)}>
+          <Ionicons name="arrow-back" size={28} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Q {currentQ + 1}/{questions.length}</Text>
+        <Text style={[styles.modalTitle, { color: COLORS.brand.primary }]}>Score: {score}</Text>
+      </View>
+      <ScrollView contentContainerStyle={{ padding: 20 }}>
+        {q.category && <Text style={styles.triviaCategory}>{q.category}</Text>}
+        <Text style={styles.triviaQuestion}>{q.question}</Text>
+        {!showAnswer ? (
+          <>
+            <TextInput
+              testID="trivia-answer-input"
+              style={[styles.input, { marginTop: 20 }]}
+              placeholder="Your answer..."
+              placeholderTextColor={COLORS.text.muted}
+              value={userAnswer}
+              onChangeText={setUserAnswer}
+            />
+            <TouchableOpacity testID="submit-answer-btn" style={styles.primaryButton} onPress={checkAnswer}>
+              <Text style={styles.primaryButtonText}>Submit</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            <View style={styles.answerBox}>
+              <Text style={styles.answerLabel}>Correct answer:</Text>
+              <Text style={styles.answerText}>{q.answer}</Text>
+            </View>
+            <TouchableOpacity testID="next-question-btn" style={styles.primaryButton} onPress={nextQuestion}>
+              <Text style={styles.primaryButtonText}>
+                {currentQ + 1 >= questions.length ? 'Finish' : 'Next Question'}
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+};
+
+// ==================== MAIN APP ====================
 const MainApp: React.FC = () => {
   const { user, token, logout } = useAuth();
   const [activeTab, setActiveTab] = useState('discover');
@@ -525,231 +1262,155 @@ const MainApp: React.FC = () => {
   const [metrics, setMetrics] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    loadData();
-  }, []);
+  // Modals
+  const [showEditor, setShowEditor] = useState(false);
+  const [showVerify, setShowVerify] = useState(false);
+  const [showCheckin, setShowCheckin] = useState(false);
+  const [showGames, setShowGames] = useState(false);
+  const [activeChat, setActiveChat] = useState<any>(null);
+
+  useEffect(() => { loadData(); }, []);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [profilesData, matchesData, metricsData] = await Promise.all([
+      const [pf, mt, me] = await Promise.all([
         api.request('/discover?limit=20', {}, token),
         api.request('/matches', {}, token),
         api.request('/users/me/metrics', {}, token),
       ]);
-      setProfiles(profilesData);
-      setMatches(matchesData);
-      setMetrics(metricsData);
-    } catch (error) {
-      console.log('Failed to load data:', error);
-    } finally {
-      setLoading(false);
-    }
+      setProfiles(pf);
+      setMatches(mt);
+      setMetrics(me);
+    } catch (e) { console.log('Load error', e); }
+    finally { setLoading(false); }
   };
 
   const handleSwipe = async (direction: string) => {
     if (currentIndex >= profiles.length) return;
-    
-    const targetUser = profiles[currentIndex];
+    const target = profiles[currentIndex];
     try {
-      const result = await api.request(
-        `/swipe?target_user_id=${targetUser.id}&direction=${direction}`,
-        { method: 'POST' },
-        token
+      const r = await api.request(
+        `/swipe?target_user_id=${target.id}&direction=${direction}`,
+        { method: 'POST' }, token
       );
-      
-      if (result.matched) {
-        Alert.alert(
-          "It's a Match!",
-          `You and ${targetUser.first_name} have matched! You can now see more of their profile.`,
-          [{ text: 'View Match', onPress: () => setActiveTab('matches') }]
-        );
-        loadData(); // Refresh matches
+      if (r.matched) {
+        Alert.alert("It's a Match!", `You and ${target.first_name} both liked each other!`);
+        loadData();
       }
-      
       setCurrentIndex(currentIndex + 1);
-    } catch (error: any) {
-      if (error.message.includes('limit')) {
-        Alert.alert('Swipe Limit', 'You have reached your daily swipe limit. Try again tomorrow!');
-      }
+    } catch (e: any) {
+      if (e.message.includes('limit')) Alert.alert('Daily Limit', 'You hit the 10/day swipe limit!');
     }
   };
 
-  const renderDiscoverTab = () => {
-    if (loading) {
-      return (
-        <View style={styles.centerContent}>
-          <ActivityIndicator size="large" color={COLORS.brand.primary} />
-        </View>
-      );
+  const handleUpgradeMatch = async (match: any) => {
+    try {
+      const r = await api.request(`/matches/${match.match_id}/upgrade`, { method: 'POST' }, token);
+      if (r.both_approved) {
+        Alert.alert('Upgraded!', `Match upgraded to ${r.tier}!`);
+      } else {
+        Alert.alert('Approved', 'Waiting for them to approve too');
+      }
+      loadData();
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
     }
+  };
 
+  const renderDiscover = () => {
+    if (loading) return <View style={styles.centerContent}><ActivityIndicator size="large" color={COLORS.brand.primary} /></View>;
     if (currentIndex >= profiles.length) {
       return (
         <View style={styles.centerContent}>
           <Ionicons name="search" size={64} color={COLORS.text.muted} />
           <Text style={styles.emptyTitle}>No More Profiles</Text>
-          <Text style={styles.emptySubtitle}>Check back later for new matches</Text>
-          <TouchableOpacity
-            testID="refresh-profiles-btn"
-            style={styles.primaryButton}
-            onPress={() => {
-              setCurrentIndex(0);
-              loadData();
-            }}
-          >
+          <TouchableOpacity testID="refresh-profiles-btn" style={styles.primaryButton}
+            onPress={() => { setCurrentIndex(0); loadData(); }}>
             <Text style={styles.primaryButtonText}>Refresh</Text>
           </TouchableOpacity>
         </View>
       );
     }
-
-    const currentProfile = profiles[currentIndex];
-
+    const p = profiles[currentIndex];
     return (
       <View style={styles.discoverContainer}>
         <View style={styles.swipeCard}>
-          {currentProfile.primary_photo ? (
-            <Image
-              source={{ uri: currentProfile.primary_photo }}
-              style={styles.profileImage}
-              resizeMode="cover"
-            />
-          ) : (
-            <View style={[styles.profileImage, styles.placeholderImage]}>
-              <Ionicons name="person" size={80} color={COLORS.text.muted} />
-            </View>
-          )}
-          
+          {p.primary_photo ? <Image source={{ uri: p.primary_photo }} style={styles.profileImage} />
+            : <View style={[styles.profileImage, styles.placeholderImage]}><Ionicons name="person" size={80} color={COLORS.text.muted} /></View>}
           <View style={styles.cardOverlay}>
-            <View style={styles.verificationBadge}>
-              {currentProfile.verification_status === 'verified' && (
-                <View style={styles.badge}>
-                  <Ionicons name="checkmark-circle" size={16} color={COLORS.status.success} />
-                  <Text style={styles.badgeText}>Verified</Text>
-                </View>
+            <View style={{ flexDirection: 'row' }}>
+              {p.verification_status === 'verified' && (
+                <View style={styles.badge}><Ionicons name="checkmark-circle" size={14} color={COLORS.status.success} /><Text style={styles.badgeText}>Verified</Text></View>
               )}
-              {currentProfile.verification_status === 'meta_verified' && (
-                <View style={[styles.badge, styles.metaBadge]}>
-                  <Ionicons name="logo-facebook" size={16} color="#4267B2" />
-                  <Text style={styles.badgeText}>Meta Verified</Text>
-                </View>
+              {p.verification_status === 'meta_verified' && (
+                <View style={[styles.badge, { backgroundColor: 'rgba(66,103,178,0.2)' }]}><Ionicons name="logo-facebook" size={14} color="#4267B2" /><Text style={styles.badgeText}>Meta</Text></View>
               )}
             </View>
-            
-            <Text style={styles.profileName}>
-              {currentProfile.first_name}{currentProfile.age ? `, ${currentProfile.age}` : ''}
-            </Text>
-            
-            <Text style={styles.profileCaption}>
-              {currentProfile.caption_type?.replace(/_/g, ' ')}
-            </Text>
-            
-            {currentProfile.conversation_starter && (
+            <Text style={styles.profileName}>{p.first_name}{p.age ? `, ${p.age}` : ''}</Text>
+            <Text style={styles.profileCaption}>{p.caption_type}</Text>
+            {p.conversation_starter && (
               <View style={styles.conversationStarter}>
-                <Text style={styles.starterQuestion}>
-                  {currentProfile.conversation_starter.question}
-                </Text>
-                {currentProfile.conversation_starter.answer && (
-                  <Text style={styles.starterAnswer}>
-                    "{currentProfile.conversation_starter.answer}"
-                  </Text>
-                )}
+                <Text style={styles.starterQuestion}>{p.conversation_starter.question}</Text>
+                {p.conversation_starter.answer && <Text style={styles.starterAnswer}>"{p.conversation_starter.answer}"</Text>}
               </View>
             )}
-            
-            {currentProfile.member_types && currentProfile.member_types.length > 0 && (
+            {p.member_types && p.member_types.length > 0 && (
               <View style={styles.tagsContainer}>
-                {currentProfile.member_types.slice(0, 3).map((type: string, index: number) => (
-                  <View key={index} style={styles.tag}>
-                    <Text style={styles.tagText}>{type.replace(/_/g, ' ')}</Text>
-                  </View>
+                {p.member_types.slice(0, 3).map((t: string, i: number) => (
+                  <View key={i} style={styles.tag}><Text style={styles.tagText}>{t.replace(/_/g, ' ')}</Text></View>
                 ))}
               </View>
             )}
-            
-            {currentProfile.distance !== undefined && (
-              <Text style={styles.distanceText}>
-                <Ionicons name="location" size={14} color={COLORS.text.secondary} />
-                {' '}{currentProfile.distance} miles away
-              </Text>
-            )}
+            {p.distance !== undefined && <Text style={styles.distanceText}>📍 {p.distance} mi away</Text>}
           </View>
         </View>
-        
         <View style={styles.swipeButtons}>
-          <TouchableOpacity
-            testID="swipe-left-btn"
-            style={[styles.swipeButton, styles.rejectButton]}
-            onPress={() => handleSwipe('left')}
-          >
+          <TouchableOpacity testID="swipe-left-btn" style={[styles.swipeButton, styles.rejectButton]} onPress={() => handleSwipe('left')}>
             <Ionicons name="close" size={32} color={COLORS.status.error} />
           </TouchableOpacity>
-          
-          <TouchableOpacity
-            testID="swipe-right-btn"
-            style={[styles.swipeButton, styles.likeButton]}
-            onPress={() => handleSwipe('right')}
-          >
+          <TouchableOpacity testID="swipe-right-btn" style={[styles.swipeButton, styles.likeButton]} onPress={() => handleSwipe('right')}>
             <Ionicons name="heart" size={32} color={COLORS.brand.primary} />
           </TouchableOpacity>
         </View>
-        
-        <Text style={styles.swipesRemaining}>
-          {metrics?.swipes_remaining || 10} swipes remaining today
-        </Text>
+        <Text style={styles.swipesRemaining}>{metrics?.swipes_remaining ?? 10} swipes left today</Text>
       </View>
     );
   };
 
-  const renderMatchesTab = () => {
-    const tierColors = {
-      initial: COLORS.borders.default,
-      possible: COLORS.brand.primary,
-      spicy: COLORS.brand.secondary,
-    };
-
+  const renderMatches = () => {
+    const tierColors: any = { initial: COLORS.borders.default, possible: COLORS.brand.primary, spicy: COLORS.brand.secondary };
     return (
       <ScrollView style={styles.tabContent}>
         <Text style={styles.sectionTitle}>Your Matches</Text>
-        
         {matches.length === 0 ? (
           <View style={styles.emptyState}>
             <Ionicons name="heart-outline" size={64} color={COLORS.text.muted} />
-            <Text style={styles.emptyTitle}>No Matches Yet</Text>
-            <Text style={styles.emptySubtitle}>Keep swiping to find your spark</Text>
+            <Text style={styles.emptyTitle}>No matches yet</Text>
           </View>
         ) : (
           <View style={styles.matchesGrid}>
-            {matches.map((match, index) => (
+            {matches.map((m, i) => (
               <TouchableOpacity
-                testID={`match-${index}`}
-                key={match.match_id}
-                style={[
-                  styles.matchCard,
-                  { borderColor: tierColors[match.tier as keyof typeof tierColors] || COLORS.borders.default }
-                ]}
-              >
-                {match.user.primary_photo ? (
-                  <Image
-                    source={{ uri: match.user.primary_photo }}
-                    style={styles.matchImage}
-                  />
-                ) : (
-                  <View style={[styles.matchImage, styles.placeholderImage]}>
-                    <Ionicons name="person" size={40} color={COLORS.text.muted} />
-                  </View>
-                )}
+                testID={`match-${i}`}
+                key={m.match_id}
+                style={[styles.matchCard, { borderColor: tierColors[m.tier] }]}
+                onPress={() => {
+                  if (m.tier === 'spicy') setActiveChat(m);
+                  else Alert.alert(
+                    `${m.tier.toUpperCase()} Match`,
+                    m.tier === 'possible' ? 'Upgrade to Spicy for full profile & messaging!' : '',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      ...(m.tier === 'possible' ? [{ text: 'Upgrade', onPress: () => handleUpgradeMatch(m) }] : [])
+                    ]
+                  );
+                }}>
+                {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
+                  : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
                 <View style={styles.matchInfo}>
-                  <Text style={styles.matchName}>{match.user.first_name}</Text>
-                  <View style={styles.tierBadge}>
-                    <Text style={[
-                      styles.tierText,
-                      { color: tierColors[match.tier as keyof typeof tierColors] }
-                    ]}>
-                      {match.tier.toUpperCase()}
-                    </Text>
-                  </View>
+                  <Text style={styles.matchName}>{m.user.first_name}</Text>
+                  <Text style={[styles.tierText, { color: tierColors[m.tier] }]}>{m.tier.toUpperCase()}</Text>
                 </View>
               </TouchableOpacity>
             ))}
@@ -759,213 +1420,151 @@ const MainApp: React.FC = () => {
     );
   };
 
-  const renderVenuesTab = () => {
-    return (
-      <View style={styles.tabContent}>
-        <TouchableOpacity
-          testID="checkin-btn"
-          style={styles.checkinButton}
-        >
-          <Ionicons name="location" size={24} color={COLORS.text.inverse} />
-          <Text style={styles.checkinButtonText}>Check In Now</Text>
-        </TouchableOpacity>
-        
-        <Text style={styles.sectionTitle}>Discover Nearby</Text>
-        
-        <View style={styles.venueCategories}>
-          {['Bars', 'Restaurants', 'Coffee Shops', 'Parks', 'Events'].map((category) => (
-            <TouchableOpacity
-              testID={`venue-category-${category.toLowerCase().replace(' ', '-')}`}
-              key={category}
-              style={styles.categoryCard}
-            >
-              <Ionicons
-                name={
-                  category === 'Bars' ? 'wine' :
-                  category === 'Restaurants' ? 'restaurant' :
-                  category === 'Coffee Shops' ? 'cafe' :
-                  category === 'Parks' ? 'leaf' : 'calendar'
-                }
-                size={32}
-                color={COLORS.brand.primary}
-              />
-              <Text style={styles.categoryText}>{category}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+  const renderVenues = () => (
+    <View style={styles.tabContent}>
+      <TouchableOpacity testID="checkin-btn" style={styles.checkinButton} onPress={() => setShowCheckin(true)}>
+        <Ionicons name="location" size={24} color={COLORS.text.inverse} />
+        <Text style={styles.checkinButtonText}>Check In Now?</Text>
+      </TouchableOpacity>
+      <Text style={styles.sectionTitle}>Discover Nearby</Text>
+      <View style={styles.venueCategories}>
+        {[
+          { label: 'Coffee Shops', icon: 'cafe' },
+          { label: 'Bars', icon: 'wine' },
+          { label: 'Restaurants', icon: 'restaurant' },
+          { label: 'Parks', icon: 'leaf' },
+          { label: 'Athletic', icon: 'fitness' },
+          { label: 'Events', icon: 'calendar' },
+        ].map((c, i) => (
+          <TouchableOpacity
+            key={c.label}
+            testID={`venue-category-${c.label.toLowerCase().replace(' ', '-')}`}
+            style={styles.categoryCard}
+            onPress={() => setShowCheckin(true)}>
+            <Ionicons name={c.icon as any} size={32} color={COLORS.brand.primary} />
+            <Text style={styles.categoryText}>{c.label}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
-    );
-  };
+    </View>
+  );
 
-  const renderProfileTab = () => {
-    return (
-      <ScrollView style={styles.tabContent}>
-        <View style={styles.profileHeader}>
-          {user?.primary_photo ? (
-            <Image
-              source={{ uri: user.primary_photo }}
-              style={styles.profileAvatar}
-            />
-          ) : (
-            <View style={[styles.profileAvatar, styles.placeholderImage]}>
-              <Ionicons name="person" size={60} color={COLORS.text.muted} />
-            </View>
-          )}
-          <Text style={styles.profileNameLarge}>{user?.first_name}</Text>
-          <Text style={styles.profileEmail}>{user?.email}</Text>
-        </View>
-        
-        <Text style={styles.sectionTitle}>Your Metrics</Text>
-        
-        <View style={styles.metricsGrid}>
-          <View style={styles.metricCard}>
-            <Text style={styles.metricValue}>{metrics?.profile_views || 0}</Text>
-            <Text style={styles.metricLabel}>Profile Views</Text>
-          </View>
-          <View style={styles.metricCard}>
-            <Text style={styles.metricValue}>{metrics?.likes_received || 0}</Text>
-            <Text style={styles.metricLabel}>Likes Received</Text>
-          </View>
-          <View style={styles.metricCard}>
-            <Text style={styles.metricValue}>{metrics?.matches_possible || 0}</Text>
-            <Text style={styles.metricLabel}>Possible Matches</Text>
-          </View>
-          <View style={styles.metricCard}>
-            <Text style={[styles.metricValue, { color: COLORS.brand.secondary }]}>
-              {metrics?.matches_spicy || 0}
+  const renderProfile = () => (
+    <ScrollView style={styles.tabContent}>
+      <View style={styles.profileHeader}>
+        {user?.primary_photo ? <Image source={{ uri: user.primary_photo }} style={styles.profileAvatar} />
+          : <View style={[styles.profileAvatar, styles.placeholderImage]}><Ionicons name="person" size={60} color={COLORS.text.muted} /></View>}
+        <Text style={styles.profileNameLarge}>{user?.first_name}</Text>
+        <Text style={styles.profileEmail}>{user?.email}</Text>
+        {user?.verification_status !== 'unverified' && (
+          <View style={[styles.badge, { marginTop: 8 }]}>
+            <Ionicons name="shield-checkmark" size={14} color={COLORS.brand.primary} />
+            <Text style={[styles.badgeText, { color: COLORS.brand.primary }]}>
+              {user?.verification_status === 'meta_verified' ? 'Meta Verified' : 'Verified'}
             </Text>
-            <Text style={styles.metricLabel}>Spicy Matches</Text>
           </View>
-        </View>
-        
-        <View style={styles.ratioCard}>
-          <Text style={styles.ratioTitle}>Conversion Rates</Text>
-          <View style={styles.ratioRow}>
-            <Text style={styles.ratioLabel}>Views → Likes</Text>
-            <Text style={styles.ratioValue}>{metrics?.views_to_likes_ratio || 0}%</Text>
-          </View>
-          <View style={styles.ratioRow}>
-            <Text style={styles.ratioLabel}>Likes → Spicy</Text>
-            <Text style={styles.ratioValue}>{metrics?.likes_to_spicy_ratio || 0}%</Text>
-          </View>
-        </View>
-        
-        <TouchableOpacity testID="edit-profile-btn" style={styles.menuItem}>
-          <Ionicons name="create-outline" size={24} color={COLORS.text.primary} />
-          <Text style={styles.menuItemText}>Edit Profile</Text>
-          <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
-        </TouchableOpacity>
-        
-        <TouchableOpacity testID="verification-btn" style={styles.menuItem}>
-          <Ionicons name="shield-checkmark-outline" size={24} color={COLORS.text.primary} />
-          <Text style={styles.menuItemText}>Get Verified</Text>
-          <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
-        </TouchableOpacity>
-        
-        <TouchableOpacity testID="settings-btn" style={styles.menuItem}>
-          <Ionicons name="settings-outline" size={24} color={COLORS.text.primary} />
-          <Text style={styles.menuItemText}>Settings</Text>
-          <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          testID="logout-btn"
-          style={[styles.menuItem, styles.logoutButton]}
-          onPress={logout}
-        >
-          <Ionicons name="log-out-outline" size={24} color={COLORS.status.error} />
-          <Text style={[styles.menuItemText, { color: COLORS.status.error }]}>Log Out</Text>
-        </TouchableOpacity>
-      </ScrollView>
-    );
-  };
+        )}
+      </View>
+
+      <Text style={styles.sectionTitle}>Your Metrics</Text>
+      <View style={styles.metricsGrid}>
+        <View style={styles.metricCard}><Text style={styles.metricValue}>{metrics?.profile_views || 0}</Text><Text style={styles.metricLabel}>Views</Text></View>
+        <View style={styles.metricCard}><Text style={styles.metricValue}>{metrics?.likes_received || 0}</Text><Text style={styles.metricLabel}>Likes</Text></View>
+        <View style={styles.metricCard}><Text style={styles.metricValue}>{metrics?.matches_possible || 0}</Text><Text style={styles.metricLabel}>Possible</Text></View>
+        <View style={styles.metricCard}><Text style={[styles.metricValue, { color: COLORS.brand.secondary }]}>{metrics?.matches_spicy || 0}</Text><Text style={styles.metricLabel}>Spicy</Text></View>
+      </View>
+
+      <View style={styles.ratioCard}>
+        <Text style={styles.ratioTitle}>Conversion Rates</Text>
+        <View style={styles.ratioRow}><Text style={styles.ratioLabel}>Views → Likes</Text><Text style={styles.ratioValue}>{metrics?.views_to_likes_ratio || 0}%</Text></View>
+        <View style={styles.ratioRow}><Text style={styles.ratioLabel}>Likes → Spicy</Text><Text style={styles.ratioValue}>{metrics?.likes_to_spicy_ratio || 0}%</Text></View>
+      </View>
+
+      <TouchableOpacity testID="edit-profile-btn" style={styles.menuItem} onPress={() => setShowEditor(true)}>
+        <Ionicons name="create-outline" size={24} color={COLORS.text.primary} />
+        <Text style={styles.menuItemText}>Edit Profile (30 fields)</Text>
+        <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
+      </TouchableOpacity>
+
+      <TouchableOpacity testID="verification-btn" style={styles.menuItem} onPress={() => setShowVerify(true)}>
+        <Ionicons name="shield-checkmark-outline" size={24} color={COLORS.text.primary} />
+        <Text style={styles.menuItemText}>Get Verified</Text>
+        <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
+      </TouchableOpacity>
+
+      <TouchableOpacity testID="games-btn" style={styles.menuItem} onPress={() => setShowGames(true)}>
+        <Ionicons name="game-controller-outline" size={24} color={COLORS.text.primary} />
+        <Text style={styles.menuItemText}>Trivia Games</Text>
+        <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
+      </TouchableOpacity>
+
+      <TouchableOpacity testID="logout-btn" style={[styles.menuItem, { marginTop: 24 }]} onPress={logout}>
+        <Ionicons name="log-out-outline" size={24} color={COLORS.status.error} />
+        <Text style={[styles.menuItemText, { color: COLORS.status.error }]}>Log Out</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>HERE & NOW</Text>
-        <TouchableOpacity testID="notifications-btn">
-          <Ionicons name="notifications-outline" size={24} color={COLORS.text.primary} />
-        </TouchableOpacity>
+        <TouchableOpacity testID="notifications-btn"><Ionicons name="notifications-outline" size={24} color={COLORS.text.primary} /></TouchableOpacity>
       </View>
-      
+
       <View style={styles.mainContent}>
-        {activeTab === 'discover' && renderDiscoverTab()}
-        {activeTab === 'matches' && renderMatchesTab()}
-        {activeTab === 'venues' && renderVenuesTab()}
-        {activeTab === 'profile' && renderProfileTab()}
+        {activeTab === 'discover' && renderDiscover()}
+        {activeTab === 'matches' && renderMatches()}
+        {activeTab === 'venues' && renderVenues()}
+        {activeTab === 'profile' && renderProfile()}
       </View>
-      
+
       <View style={styles.tabBar}>
-        <TouchableOpacity
-          testID="tab-discover"
-          style={[styles.tabItem, activeTab === 'discover' && styles.activeTab]}
-          onPress={() => setActiveTab('discover')}
-        >
-          <Ionicons
-            name={activeTab === 'discover' ? 'flame' : 'flame-outline'}
-            size={24}
-            color={activeTab === 'discover' ? COLORS.brand.primary : COLORS.text.muted}
-          />
-          <Text style={[styles.tabLabel, activeTab === 'discover' && styles.activeTabLabel]}>
-            Discover
-          </Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          testID="tab-matches"
-          style={[styles.tabItem, activeTab === 'matches' && styles.activeTab]}
-          onPress={() => setActiveTab('matches')}
-        >
-          <Ionicons
-            name={activeTab === 'matches' ? 'heart' : 'heart-outline'}
-            size={24}
-            color={activeTab === 'matches' ? COLORS.brand.primary : COLORS.text.muted}
-          />
-          <Text style={[styles.tabLabel, activeTab === 'matches' && styles.activeTabLabel]}>
-            Matches
-          </Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          testID="tab-venues"
-          style={[styles.tabItem, activeTab === 'venues' && styles.activeTab]}
-          onPress={() => setActiveTab('venues')}
-        >
-          <Ionicons
-            name={activeTab === 'venues' ? 'location' : 'location-outline'}
-            size={24}
-            color={activeTab === 'venues' ? COLORS.brand.primary : COLORS.text.muted}
-          />
-          <Text style={[styles.tabLabel, activeTab === 'venues' && styles.activeTabLabel]}>
-            Venues
-          </Text>
-        </TouchableOpacity>
-        
-        <TouchableOpacity
-          testID="tab-profile"
-          style={[styles.tabItem, activeTab === 'profile' && styles.activeTab]}
-          onPress={() => setActiveTab('profile')}
-        >
-          <Ionicons
-            name={activeTab === 'profile' ? 'person' : 'person-outline'}
-            size={24}
-            color={activeTab === 'profile' ? COLORS.brand.primary : COLORS.text.muted}
-          />
-          <Text style={[styles.tabLabel, activeTab === 'profile' && styles.activeTabLabel]}>
-            Profile
-          </Text>
-        </TouchableOpacity>
+        {[
+          { id: 'discover', icon: 'flame', label: 'Discover' },
+          { id: 'matches', icon: 'heart', label: 'Matches' },
+          { id: 'venues', icon: 'location', label: 'Venues' },
+          { id: 'profile', icon: 'person', label: 'Profile' },
+        ].map(t => (
+          <TouchableOpacity
+            key={t.id}
+            testID={`tab-${t.id}`}
+            style={styles.tabItem}
+            onPress={() => setActiveTab(t.id)}>
+            <Ionicons
+              name={(activeTab === t.id ? t.icon : `${t.icon}-outline`) as any}
+              size={24}
+              color={activeTab === t.id ? COLORS.brand.primary : COLORS.text.muted} />
+            <Text style={[styles.tabLabel, activeTab === t.id && styles.activeTabLabel]}>{t.label}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
+
+      {/* Modals */}
+      <Modal visible={showEditor} animationType="slide" presentationStyle="fullScreen">
+        <ProfileEditorScreen onClose={() => setShowEditor(false)} />
+      </Modal>
+      <Modal visible={showVerify} animationType="slide" presentationStyle="fullScreen">
+        <VerificationScreen onClose={() => setShowVerify(false)} />
+      </Modal>
+      <Modal visible={showCheckin} animationType="slide" presentationStyle="fullScreen">
+        <VenueCheckInScreen onClose={() => setShowCheckin(false)} />
+      </Modal>
+      <Modal visible={showGames} animationType="slide" presentationStyle="fullScreen">
+        <TriviaGamesScreen onClose={() => setShowGames(false)} />
+      </Modal>
+      <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
+        {activeChat && <ChatScreen match={activeChat} onClose={() => setActiveChat(null)} />}
+      </Modal>
+
       <StatusBar style="light" />
     </SafeAreaView>
   );
 };
 
-// ==================== MAIN APP ====================
+// ==================== ROOT ====================
 export default function Index() {
   const [authScreen, setAuthScreen] = useState('welcome');
-
   return (
     <AuthProvider>
       <AppContent authScreen={authScreen} setAuthScreen={setAuthScreen} />
@@ -973,600 +1572,213 @@ export default function Index() {
   );
 }
 
-const AppContent: React.FC<{
-  authScreen: string;
-  setAuthScreen: (screen: string) => void;
-}> = ({ authScreen, setAuthScreen }) => {
+const AppContent: React.FC<{ authScreen: string; setAuthScreen: (s: string) => void }> = ({ authScreen, setAuthScreen }) => {
   const { user, loading } = useAuth();
-
-  if (loading) {
-    return (
-      <View style={[styles.container, styles.centerContent]}>
-        <ActivityIndicator size="large" color={COLORS.brand.primary} />
-      </View>
-    );
-  }
-
-  if (user) {
-    return <MainApp />;
-  }
-
+  if (loading) return <View style={[styles.container, styles.centerContent]}><ActivityIndicator size="large" color={COLORS.brand.primary} /></View>;
+  if (user) return <MainApp />;
   switch (authScreen) {
-    case 'login':
-      return <LoginScreen onNavigate={setAuthScreen} />;
-    case 'register':
-      return <RegisterScreen onNavigate={setAuthScreen} />;
-    default:
-      return <WelcomeScreen onNavigate={setAuthScreen} />;
+    case 'login': return <LoginScreen onNavigate={setAuthScreen} />;
+    case 'register': return <RegisterScreen onNavigate={setAuthScreen} />;
+    default: return <WelcomeScreen onNavigate={setAuthScreen} />;
   }
 };
 
 // ==================== STYLES ====================
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background.primary,
-  },
-  centerContent: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  
-  // Welcome Screen
-  welcomeContainer: {
-    flex: 1,
-    padding: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  logoContainer: {
-    alignItems: 'center',
-    marginBottom: 40,
-  },
-  logoEmber: {
-    fontSize: 32,
-    fontWeight: '800',
-    color: COLORS.brand.primary,
-    letterSpacing: 4,
-    textAlign: 'center',
-  },
-  logoTagline: {
-    fontSize: 13,
-    color: COLORS.text.secondary,
-    letterSpacing: 1,
-    marginTop: 8,
-    textAlign: 'center',
-    paddingHorizontal: 20,
-  },
-  welcomeImageContainer: {
-    marginBottom: 40,
-  },
-  goldCircle: {
-    width: 160,
-    height: 160,
-    borderRadius: 80,
-    backgroundColor: COLORS.background.secondary,
-    borderWidth: 2,
-    borderColor: COLORS.brand.primary,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  welcomeTitle: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: COLORS.text.primary,
-    marginBottom: 12,
-    textAlign: 'center',
-  },
-  welcomeSubtitle: {
-    fontSize: 16,
-    color: COLORS.text.secondary,
-    textAlign: 'center',
-    lineHeight: 24,
-    marginBottom: 40,
-    paddingHorizontal: 20,
-  },
-  
-  // Buttons
-  primaryButton: {
-    backgroundColor: COLORS.brand.primary,
-    paddingVertical: 16,
-    paddingHorizontal: 32,
-    borderRadius: 30,
-    width: '100%',
-    alignItems: 'center',
-    marginBottom: 16,
-    ...(Platform.OS === 'web' 
-      ? { boxShadow: `0 4px 8px rgba(212,175,55,0.3)` } 
-      : { shadowColor: COLORS.brand.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 }
-    ),
-  },
-  primaryButtonText: {
-    color: COLORS.text.inverse,
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  secondaryButton: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-    paddingVertical: 16,
-    paddingHorizontal: 32,
-    borderRadius: 30,
-    width: '100%',
-    alignItems: 'center',
-  },
-  secondaryButtonText: {
-    color: COLORS.text.primary,
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  disabledButton: {
-    opacity: 0.6,
-  },
-  
-  // Auth Screens
-  authContainer: {
-    flexGrow: 1,
-    padding: 24,
-  },
-  backButton: {
-    marginBottom: 24,
-  },
-  authTitle: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: COLORS.text.primary,
-    marginBottom: 8,
-  },
-  authSubtitle: {
-    fontSize: 16,
-    color: COLORS.text.secondary,
-    marginBottom: 32,
-  },
-  inputContainer: {
-    marginBottom: 20,
-  },
-  inputLabel: {
-    fontSize: 14,
-    color: COLORS.text.secondary,
-    marginBottom: 8,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-  },
-  input: {
-    backgroundColor: COLORS.background.secondary,
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    fontSize: 16,
-    color: COLORS.text.primary,
-  },
-  passwordContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  eyeButton: {
-    position: 'absolute',
-    right: 16,
-  },
-  dividerContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginVertical: 24,
-  },
-  divider: {
-    flex: 1,
-    height: 1,
-    backgroundColor: COLORS.borders.default,
-  },
-  dividerText: {
-    color: COLORS.text.muted,
-    marginHorizontal: 16,
-    fontSize: 14,
-  },
-  socialButtonsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 16,
-    marginBottom: 24,
-  },
-  socialButton: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: COLORS.background.secondary,
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  linkButton: {
-    alignItems: 'center',
-    paddingVertical: 16,
-  },
-  linkText: {
-    color: COLORS.text.secondary,
-    fontSize: 14,
-  },
-  linkTextHighlight: {
-    color: COLORS.brand.primary,
-    fontWeight: '600',
-  },
-  
-  // Main App
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borders.default,
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.brand.primary,
-    letterSpacing: 2,
-  },
-  mainContent: {
-    flex: 1,
-  },
-  
-  // Discover Tab
-  discoverContainer: {
-    flex: 1,
-    padding: 16,
-  },
-  swipeCard: {
-    flex: 1,
-    borderRadius: 24,
-    overflow: 'hidden',
-    backgroundColor: COLORS.background.secondary,
-    marginBottom: 16,
-  },
-  profileImage: {
-    width: '100%',
-    height: '100%',
-  },
-  placeholderImage: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: COLORS.background.tertiary,
-  },
-  cardOverlay: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    padding: 20,
-    paddingBottom: 24,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-  },
-  verificationBadge: {
-    flexDirection: 'row',
-    marginBottom: 8,
-  },
-  badge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.1)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    marginRight: 8,
-  },
-  metaBadge: {
-    backgroundColor: 'rgba(66,103,178,0.2)',
-  },
-  badgeText: {
-    color: COLORS.text.primary,
-    fontSize: 12,
-    marginLeft: 4,
-  },
-  profileName: {
-    fontSize: 28,
-    fontWeight: '700',
-    color: COLORS.text.primary,
-    marginBottom: 4,
-  },
-  profileCaption: {
-    fontSize: 16,
-    color: COLORS.text.secondary,
-    fontStyle: 'italic',
-    marginBottom: 12,
-  },
-  conversationStarter: {
-    backgroundColor: 'rgba(212,175,55,0.1)',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 12,
-  },
-  starterQuestion: {
-    fontSize: 14,
-    color: COLORS.brand.primary,
-    fontWeight: '600',
-    marginBottom: 4,
-  },
-  starterAnswer: {
-    fontSize: 14,
-    color: COLORS.text.primary,
-  },
-  tagsContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 8,
-  },
-  tag: {
-    backgroundColor: 'rgba(255,255,255,0.1)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.borders.glass,
-  },
-  tagText: {
-    color: COLORS.text.secondary,
-    fontSize: 12,
-    textTransform: 'capitalize',
-  },
-  distanceText: {
-    color: COLORS.text.secondary,
-    fontSize: 14,
-  },
-  swipeButtons: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 40,
-    marginBottom: 8,
-  },
-  swipeButton: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-  },
-  rejectButton: {
-    borderColor: COLORS.status.error,
-    backgroundColor: 'rgba(239,68,68,0.1)',
-  },
-  likeButton: {
-    borderColor: COLORS.brand.primary,
-    backgroundColor: 'rgba(212,175,55,0.1)',
-  },
-  swipesRemaining: {
-    textAlign: 'center',
-    color: COLORS.text.muted,
-    fontSize: 14,
-  },
-  
-  // Matches Tab
-  tabContent: {
-    flex: 1,
-    padding: 16,
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: COLORS.text.primary,
-    marginBottom: 16,
-  },
-  emptyState: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingTop: 60,
-  },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: '600',
-    color: COLORS.text.primary,
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptySubtitle: {
-    fontSize: 14,
-    color: COLORS.text.secondary,
-    textAlign: 'center',
-  },
-  matchesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  matchCard: {
-    width: (width - 44) / 2,
-    borderRadius: 16,
-    backgroundColor: COLORS.background.secondary,
-    borderWidth: 2,
-    overflow: 'hidden',
-  },
-  matchImage: {
-    width: '100%',
-    height: 180,
-  },
-  matchInfo: {
-    padding: 12,
-  },
-  matchName: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: COLORS.text.primary,
-    marginBottom: 4,
-  },
-  tierBadge: {
-    alignSelf: 'flex-start',
-  },
-  tierText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  
-  // Venues Tab
-  checkinButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: COLORS.brand.primary,
-    paddingVertical: 16,
-    borderRadius: 16,
-    marginBottom: 24,
-  },
-  checkinButtonText: {
-    color: COLORS.text.inverse,
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  venueCategories: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  categoryCard: {
-    width: (width - 44) / 2,
-    backgroundColor: COLORS.background.secondary,
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-  },
-  categoryText: {
-    color: COLORS.text.primary,
-    fontSize: 14,
-    fontWeight: '500',
-    marginTop: 12,
-  },
-  
-  // Profile Tab
-  profileHeader: {
-    alignItems: 'center',
-    paddingVertical: 24,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.borders.default,
-    marginBottom: 24,
-  },
-  profileAvatar: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    marginBottom: 16,
-    borderWidth: 3,
-    borderColor: COLORS.brand.primary,
-  },
-  profileNameLarge: {
-    fontSize: 24,
-    fontWeight: '700',
-    color: COLORS.text.primary,
-    marginBottom: 4,
-  },
-  profileEmail: {
-    fontSize: 14,
-    color: COLORS.text.secondary,
-  },
-  metricsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-    marginBottom: 24,
-  },
-  metricCard: {
-    width: (width - 44) / 2,
-    backgroundColor: COLORS.background.secondary,
-    borderRadius: 16,
-    padding: 16,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-  },
-  metricValue: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: COLORS.brand.primary,
-    marginBottom: 4,
-  },
-  metricLabel: {
-    fontSize: 12,
-    color: COLORS.text.secondary,
-  },
-  ratioCard: {
-    backgroundColor: COLORS.background.secondary,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: COLORS.borders.default,
-  },
-  ratioTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.text.primary,
-    marginBottom: 12,
-  },
-  ratioRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-  },
-  ratioLabel: {
-    fontSize: 14,
-    color: COLORS.text.secondary,
-  },
-  ratioValue: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.brand.primary,
-  },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.background.secondary,
-    paddingVertical: 16,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    marginBottom: 8,
-  },
-  menuItemText: {
-    flex: 1,
-    fontSize: 16,
-    color: COLORS.text.primary,
-    marginLeft: 12,
-  },
-  logoutButton: {
-    marginTop: 24,
-    marginBottom: 32,
-  },
-  
-  // Tab Bar
-  tabBar: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.background.secondary,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borders.default,
-    paddingBottom: 8,
-  },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 12,
-  },
-  activeTab: {},
-  tabLabel: {
-    fontSize: 10,
-    color: COLORS.text.muted,
-    marginTop: 4,
-  },
-  activeTabLabel: {
-    color: COLORS.brand.primary,
-  },
+  container: { flex: 1, backgroundColor: COLORS.background.primary },
+  centerContent: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
+
+  welcomeContainer: { flex: 1, padding: 24, justifyContent: 'center', alignItems: 'center' },
+  logoContainer: { alignItems: 'center', marginBottom: 40 },
+  logoEmber: { fontSize: 32, fontWeight: '800', color: COLORS.brand.primary, letterSpacing: 4, textAlign: 'center' },
+  logoTagline: { fontSize: 13, color: COLORS.text.secondary, letterSpacing: 1, marginTop: 8, textAlign: 'center', paddingHorizontal: 20 },
+  welcomeImageContainer: { marginBottom: 40 },
+  goldCircle: { width: 160, height: 160, borderRadius: 80, backgroundColor: COLORS.background.secondary, borderWidth: 2, borderColor: COLORS.brand.primary, justifyContent: 'center', alignItems: 'center' },
+  welcomeTitle: { fontSize: 32, fontWeight: '700', color: COLORS.text.primary, marginBottom: 12, textAlign: 'center' },
+  welcomeSubtitle: { fontSize: 16, color: COLORS.text.secondary, textAlign: 'center', lineHeight: 24, marginBottom: 40, paddingHorizontal: 20 },
+
+  primaryButton: { backgroundColor: COLORS.brand.primary, paddingVertical: 16, paddingHorizontal: 32, borderRadius: 30, width: '100%', alignItems: 'center', marginBottom: 16, flexDirection: 'row', justifyContent: 'center', ...shadow(COLORS.brand.primary) },
+  primaryButtonText: { color: COLORS.text.inverse, fontSize: 18, fontWeight: '600' },
+  secondaryButton: { backgroundColor: 'transparent', borderWidth: 1, borderColor: COLORS.borders.default, paddingVertical: 16, paddingHorizontal: 32, borderRadius: 30, width: '100%', alignItems: 'center' },
+  secondaryButtonText: { color: COLORS.text.primary, fontSize: 16, fontWeight: '500' },
+  disabledButton: { opacity: 0.6 },
+
+  authContainer: { flexGrow: 1, padding: 24 },
+  backButton: { marginBottom: 24 },
+  authTitle: { fontSize: 28, fontWeight: '700', color: COLORS.text.primary, marginBottom: 8 },
+  authSubtitle: { fontSize: 16, color: COLORS.text.secondary, marginBottom: 32 },
+  inputContainer: { marginBottom: 20 },
+  inputLabel: { fontSize: 12, color: COLORS.text.secondary, marginBottom: 8, textTransform: 'uppercase', letterSpacing: 1 },
+  input: { backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 16, fontSize: 16, color: COLORS.text.primary },
+  dividerContainer: { flexDirection: 'row', alignItems: 'center', marginVertical: 24 },
+  divider: { flex: 1, height: 1, backgroundColor: COLORS.borders.default },
+  dividerText: { color: COLORS.text.muted, marginHorizontal: 16, fontSize: 14 },
+  socialButtonsContainer: { flexDirection: 'row', justifyContent: 'center', gap: 16, marginBottom: 24 },
+  socialButton: { width: 56, height: 56, borderRadius: 28, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default, justifyContent: 'center', alignItems: 'center' },
+  linkButton: { alignItems: 'center', paddingVertical: 16 },
+  linkText: { color: COLORS.text.secondary, fontSize: 14 },
+  linkTextHighlight: { color: COLORS.brand.primary, fontWeight: '600' },
+
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  headerTitle: { fontSize: 18, fontWeight: '800', color: COLORS.brand.primary, letterSpacing: 2 },
+  mainContent: { flex: 1 },
+
+  discoverContainer: { flex: 1, padding: 16 },
+  swipeCard: { flex: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: COLORS.background.secondary, marginBottom: 16 },
+  profileImage: { width: '100%', height: '100%' },
+  placeholderImage: { justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.background.tertiary },
+  cardOverlay: { position: 'absolute', bottom: 0, left: 0, right: 0, padding: 20, paddingBottom: 24, backgroundColor: 'rgba(0,0,0,0.7)' },
+  badge: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.1)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, marginRight: 8, marginBottom: 4 },
+  badgeText: { color: COLORS.text.primary, fontSize: 11, marginLeft: 4 },
+  profileName: { fontSize: 28, fontWeight: '700', color: COLORS.text.primary, marginBottom: 4 },
+  profileCaption: { fontSize: 15, color: COLORS.text.secondary, fontStyle: 'italic', marginBottom: 12 },
+  conversationStarter: { backgroundColor: 'rgba(212,175,55,0.1)', borderRadius: 12, padding: 12, marginBottom: 12 },
+  starterQuestion: { fontSize: 13, color: COLORS.brand.primary, fontWeight: '600', marginBottom: 4 },
+  starterAnswer: { fontSize: 13, color: COLORS.text.primary },
+  tagsContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  tag: { backgroundColor: 'rgba(255,255,255,0.1)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 14, borderWidth: 1, borderColor: COLORS.borders.glass },
+  tagText: { color: COLORS.text.secondary, fontSize: 11, textTransform: 'capitalize' },
+  distanceText: { color: COLORS.text.secondary, fontSize: 13 },
+  swipeButtons: { flexDirection: 'row', justifyContent: 'center', gap: 40, marginBottom: 8 },
+  swipeButton: { width: 64, height: 64, borderRadius: 32, justifyContent: 'center', alignItems: 'center', borderWidth: 2 },
+  rejectButton: { borderColor: COLORS.status.error, backgroundColor: 'rgba(239,68,68,0.1)' },
+  likeButton: { borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.1)' },
+  swipesRemaining: { textAlign: 'center', color: COLORS.text.muted, fontSize: 13 },
+
+  tabContent: { flex: 1, padding: 16 },
+  sectionTitle: { fontSize: 20, fontWeight: '700', color: COLORS.text.primary, marginBottom: 16 },
+  emptyState: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingTop: 60 },
+  emptyTitle: { fontSize: 18, fontWeight: '600', color: COLORS.text.primary, marginTop: 16, marginBottom: 8, textAlign: 'center' },
+
+  matchesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  matchCard: { width: (width - 44) / 2, borderRadius: 16, backgroundColor: COLORS.background.secondary, borderWidth: 2, overflow: 'hidden' },
+  matchImage: { width: '100%', height: 180 },
+  matchInfo: { padding: 12 },
+  matchName: { fontSize: 16, fontWeight: '600', color: COLORS.text.primary, marginBottom: 4 },
+  tierText: { fontSize: 10, fontWeight: '700', letterSpacing: 1 },
+
+  checkinButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.brand.primary, paddingVertical: 18, borderRadius: 16, marginBottom: 24 },
+  checkinButtonText: { color: COLORS.text.inverse, fontSize: 18, fontWeight: '600' },
+  venueCategories: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  categoryCard: { width: (width - 44) / 2, backgroundColor: COLORS.background.secondary, borderRadius: 16, padding: 20, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borders.default },
+  categoryText: { color: COLORS.text.primary, fontSize: 14, fontWeight: '500', marginTop: 12 },
+
+  profileHeader: { alignItems: 'center', paddingVertical: 24, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default, marginBottom: 24 },
+  profileAvatar: { width: 120, height: 120, borderRadius: 60, marginBottom: 16, borderWidth: 3, borderColor: COLORS.brand.primary },
+  profileNameLarge: { fontSize: 24, fontWeight: '700', color: COLORS.text.primary, marginBottom: 4 },
+  profileEmail: { fontSize: 14, color: COLORS.text.secondary },
+  metricsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 24 },
+  metricCard: { width: (width - 44) / 2, backgroundColor: COLORS.background.secondary, borderRadius: 16, padding: 16, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borders.default },
+  metricValue: { fontSize: 28, fontWeight: '700', color: COLORS.brand.primary, marginBottom: 4 },
+  metricLabel: { fontSize: 12, color: COLORS.text.secondary },
+  ratioCard: { backgroundColor: COLORS.background.secondary, borderRadius: 16, padding: 16, marginBottom: 24, borderWidth: 1, borderColor: COLORS.borders.default },
+  ratioTitle: { fontSize: 14, fontWeight: '600', color: COLORS.text.primary, marginBottom: 12 },
+  ratioRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  ratioLabel: { fontSize: 14, color: COLORS.text.secondary },
+  ratioValue: { fontSize: 14, fontWeight: '600', color: COLORS.brand.primary },
+  menuItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.background.secondary, paddingVertical: 16, paddingHorizontal: 16, borderRadius: 12, marginBottom: 8 },
+  menuItemText: { flex: 1, fontSize: 16, color: COLORS.text.primary, marginLeft: 12 },
+
+  tabBar: { flexDirection: 'row', backgroundColor: COLORS.background.secondary, borderTopWidth: 1, borderTopColor: COLORS.borders.default, paddingBottom: 8 },
+  tabItem: { flex: 1, alignItems: 'center', paddingVertical: 12 },
+  tabLabel: { fontSize: 10, color: COLORS.text.muted, marginTop: 4 },
+  activeTabLabel: { color: COLORS.brand.primary },
+
+  // Modal common
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: COLORS.text.primary },
+  saveText: { color: COLORS.brand.primary, fontSize: 16, fontWeight: '600' },
+  sectionHeader: { fontSize: 16, fontWeight: '700', color: COLORS.brand.primary, marginTop: 20, marginBottom: 8, letterSpacing: 0.5 },
+  sectionHint: { fontSize: 13, color: COLORS.text.secondary, marginBottom: 12 },
+
+  // Profile Editor
+  photoUpload: { width: '100%', aspectRatio: 1, backgroundColor: COLORS.background.secondary, borderRadius: 16, overflow: 'hidden', marginBottom: 16, borderWidth: 2, borderColor: COLORS.borders.default, borderStyle: 'dashed' },
+  uploadedPhoto: { width: '100%', height: '100%' },
+  photoPlaceholder: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  photoPlaceholderText: { color: COLORS.text.secondary, marginTop: 8 },
+  optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, backgroundColor: COLORS.background.secondary, borderRadius: 12, marginBottom: 8, borderWidth: 1, borderColor: COLORS.borders.default },
+  optionRowActive: { borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.1)' },
+  optionText: { color: COLORS.text.primary, fontSize: 14 },
+  optionTextActive: { color: COLORS.brand.primary, fontWeight: '600' },
+  chip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default, marginRight: 8 },
+  chipActive: { borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.15)' },
+  chipText: { color: COLORS.text.secondary, fontSize: 12 },
+  chipTextActive: { color: COLORS.brand.primary },
+  tagsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  memberTag: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default },
+  memberTagActive: { borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.15)' },
+  memberTagText: { color: COLORS.text.secondary, fontSize: 13 },
+  memberTagTextActive: { color: COLORS.brand.primary, fontWeight: '600' },
+
+  // Verification
+  verifyCard: { backgroundColor: COLORS.background.secondary, borderRadius: 16, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borders.default, marginBottom: 16 },
+  verifyTitle: { color: COLORS.text.secondary, fontSize: 12, marginTop: 8, letterSpacing: 1, textTransform: 'uppercase' },
+  verifyStatus: { color: COLORS.brand.primary, fontSize: 20, fontWeight: '700', marginTop: 8 },
+  verifyPhotoRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
+  verifyPhotoBox: { flex: 1, aspectRatio: 1, backgroundColor: COLORS.background.secondary, borderRadius: 16, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: COLORS.borders.default, borderStyle: 'dashed', overflow: 'hidden' },
+  verifyPhoto: { width: '100%', height: '100%' },
+  verifyPhotoLabel: { color: COLORS.text.secondary, marginTop: 8, fontSize: 13 },
+
+  // Venue / Check-in
+  activeCheckinCard: { flexDirection: 'row', alignItems: 'center', padding: 12, backgroundColor: 'rgba(212,175,55,0.1)', marginHorizontal: 16, marginTop: 12, borderRadius: 12, borderWidth: 1, borderColor: COLORS.brand.primary },
+  activeCheckinText: { flex: 1, color: COLORS.text.primary, marginLeft: 8, fontSize: 14, fontWeight: '600' },
+  checkoutText: { color: COLORS.status.error, fontSize: 13, fontWeight: '600' },
+  locationBanner: { flexDirection: 'row', alignItems: 'center', padding: 10, backgroundColor: COLORS.background.secondary, marginHorizontal: 16, marginTop: 8, borderRadius: 8 },
+  locationText: { color: COLORS.text.secondary, marginLeft: 6, fontSize: 12 },
+  subTabs: { flexDirection: 'row', marginTop: 12, marginHorizontal: 16, backgroundColor: COLORS.background.secondary, borderRadius: 10, padding: 4 },
+  subTab: { flex: 1, padding: 10, alignItems: 'center', borderRadius: 8 },
+  subTabActive: { backgroundColor: COLORS.brand.primary },
+  subTabText: { color: COLORS.text.secondary, fontWeight: '600', fontSize: 13 },
+  subTabTextActive: { color: COLORS.text.inverse },
+  catScroll: { paddingHorizontal: 16, paddingVertical: 12, maxHeight: 60 },
+  catChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default, marginRight: 8, height: 36 },
+  catChipActive: { backgroundColor: COLORS.brand.primary, borderColor: COLORS.brand.primary },
+  catChipText: { color: COLORS.text.primary, fontSize: 13 },
+  catChipTextActive: { color: COLORS.text.inverse, fontWeight: '600' },
+  venueCard: { flexDirection: 'row', backgroundColor: COLORS.background.secondary, borderRadius: 16, overflow: 'hidden', marginBottom: 12, borderWidth: 1, borderColor: COLORS.borders.default },
+  venueImage: { width: 120, height: 120 },
+  venueInfo: { flex: 1, padding: 12 },
+  venueName: { color: COLORS.text.primary, fontSize: 16, fontWeight: '700', marginBottom: 4 },
+  venueSub: { color: COLORS.text.secondary, fontSize: 12, marginBottom: 2 },
+  venueFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6, marginBottom: 8 },
+  venueDistance: { color: COLORS.text.secondary, fontSize: 12 },
+  venueRating: { color: COLORS.brand.primary, fontSize: 12 },
+  checkinBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: COLORS.brand.primary, paddingVertical: 8, borderRadius: 20 },
+  checkinBtnText: { color: COLORS.text.inverse, fontWeight: '600', fontSize: 13 },
+
+  // Chat
+  chatHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default, gap: 12 },
+  chatAvatar: { width: 40, height: 40, borderRadius: 20 },
+  chatName: { color: COLORS.text.primary, fontSize: 16, fontWeight: '600' },
+  spicyBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(139,0,0,0.15)', borderWidth: 1, borderColor: COLORS.brand.secondary },
+  spicyBadgeText: { color: COLORS.brand.secondary, fontSize: 11, fontWeight: '600' },
+  messageRow: { flexDirection: 'row', marginBottom: 8 },
+  messageRowMe: { justifyContent: 'flex-end' },
+  messageBubble: { maxWidth: '75%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 18 },
+  messageBubbleMe: { backgroundColor: COLORS.brand.primary, borderBottomRightRadius: 4 },
+  messageBubbleThem: { backgroundColor: COLORS.background.secondary, borderBottomLeftRadius: 4 },
+  messageText: { color: COLORS.text.primary, fontSize: 15 },
+  messageTextMe: { color: COLORS.text.inverse },
+  messageGif: { width: 180, height: 180, borderRadius: 12 },
+  chatInputRow: { flexDirection: 'row', alignItems: 'center', padding: 12, gap: 8, borderTopWidth: 1, borderTopColor: COLORS.borders.default, backgroundColor: COLORS.background.secondary },
+  gifBtn: { padding: 8 },
+  chatInput: { flex: 1, backgroundColor: COLORS.background.primary, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, color: COLORS.text.primary, maxHeight: 100, borderWidth: 1, borderColor: COLORS.borders.default },
+  sendBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: COLORS.brand.primary, justifyContent: 'center', alignItems: 'center' },
+  gifPanel: { height: 300, backgroundColor: COLORS.background.secondary, borderTopWidth: 1, borderTopColor: COLORS.borders.default },
+  gifSearchRow: { flexDirection: 'row', padding: 12, gap: 8 },
+  gifSearchBtn: { width: 48, height: 48, borderRadius: 12, backgroundColor: COLORS.background.tertiary, justifyContent: 'center', alignItems: 'center' },
+  gifItem: { width: (width - 32) / 3, aspectRatio: 1, padding: 4 },
+  gifThumb: { width: '100%', height: '100%', borderRadius: 8, backgroundColor: COLORS.background.tertiary },
+
+  // Trivia Games
+  gameCard: { backgroundColor: COLORS.background.secondary, borderRadius: 20, padding: 32, alignItems: 'center', marginBottom: 16, borderWidth: 1, borderColor: COLORS.borders.default },
+  gameCardTitle: { color: COLORS.text.primary, fontSize: 22, fontWeight: '700', marginTop: 12 },
+  gameCardSub: { color: COLORS.text.secondary, fontSize: 13, marginTop: 4 },
+  triviaCategory: { color: COLORS.brand.primary, fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 12 },
+  triviaQuestion: { color: COLORS.text.primary, fontSize: 20, lineHeight: 28 },
+  answerBox: { backgroundColor: 'rgba(212,175,55,0.1)', borderRadius: 12, padding: 16, marginTop: 20, marginBottom: 20, borderWidth: 1, borderColor: COLORS.brand.primary },
+  answerLabel: { color: COLORS.text.secondary, fontSize: 12, marginBottom: 4 },
+  answerText: { color: COLORS.brand.primary, fontSize: 18, fontWeight: '600' },
+  scoreTitle: { color: COLORS.brand.primary, fontSize: 48, fontWeight: '800', marginTop: 16 },
+  scoreSub: { color: COLORS.text.secondary, fontSize: 16, marginTop: 8, marginBottom: 32 },
 });
