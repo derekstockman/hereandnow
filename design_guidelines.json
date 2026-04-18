@@ -1,0 +1,111 @@
+{
+  "theme": "dark",
+  "archetype": "Archetype 5 (Jewel & Luxury)",
+  "color_palette": {
+    "background": {
+      "primary": "#050505",
+      "secondary": "#121212",
+      "tertiary": "#1A1A1A"
+    },
+    "brand": {
+      "primary": "#D4AF37", 
+      "secondary": "#8B0000", 
+      "accent": "#FFD700" 
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "muted": "#71717A",
+      "inverse": "#000000"
+    },
+    "borders": {
+      "default": "#27272A",
+      "active": "#D4AF37",
+      "glass": "rgba(255, 255, 255, 0.1)"
+    },
+    "status": {
+      "success": "#10B981",
+      "error": "#EF4444",
+      "warning": "#F59E0B"
+    }
+  },
+  "typography": {
+    "heading_font": "Playfair Display",
+    "body_font": "Manrope",
+    "scale": {
+      "h1": "text-4xl sm:text-5xl tracking-tight leading-tight",
+      "h2": "text-2xl sm:text-3xl tracking-tight leading-snug",
+      "h3": "text-xl sm:text-2xl tracking-normal",
+      "body": "text-base leading-relaxed tracking-wide",
+      "label": "text-xs uppercase tracking-[0.2em]"
+    }
+  },
+  "spacing_and_layout": {
+    "philosophy": "Generous Spacing, Optical Alignment, Immersive 80vh Photos",
+    "container_padding": "p-6 sm:p-8",
+    "card_radius": "rounded-3xl",
+    "button_radius": "rounded-full"
+  },
+  "ui_components": {
+    "buttons": {
+      "primary": "bg-[#D4AF37] text-black font-semibold rounded-full px-8 py-4 shadow-[0_0_20px_rgba(212,175,55,0.3)]",
+      "secondary": "bg-transparent border border-[#27272A] text-white rounded-full px-8 py-4",
+      "danger": "bg-[#8B0000] text-white font-semibold rounded-full px-8 py-4 shadow-[0_0_20px_rgba(139,0,0,0.4)]"
+    },
+    "cards": {
+      "swipe_card": "relative w-full h-[80vh] rounded-3xl overflow-hidden bg-[#121212] border border-[#27272A]",
+      "glass_overlay": "absolute bottom-0 w-full p-6 bg-gradient-to-t from-black/90 via-black/50 to-transparent",
+      "venue_card": "flex flex-col rounded-2xl bg-[#1A1A1A] border border-[#27272A] p-4"
+    },
+    "inputs": {
+      "text": "bg-[#121212] border border-[#27272A] text-white rounded-xl px-4 py-4 focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]"
+    },
+    "tags": {
+      "default": "px-4 py-2 rounded-full border border-[#27272A] bg-[#1A1A1A] text-sm text-[#A1A1AA]",
+      "active": "px-4 py-2 rounded-full border border-[#D4AF37] bg-[#D4AF37]/10 text-[#D4AF37]"
+    }
+  },
+  "motion_and_interactions": {
+    "hover_states": "hover:-translate-y-1 transition-transform duration-300 ease-out",
+    "active_states": "active:scale-95 transition-transform duration-150",
+    "swipe_animation": "spring physics, rotation based on swipe direction (e.g., rotate up to 15deg)"
+  },
+  "media": {
+    "images": [
+      {
+        "url": "https://images.unsplash.com/photo-1715558643415-04dc77392936?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA4Mzl8MHwxfHNlYXJjaHwxfHxwb3J0cmFpdCUyMGRhcmslMjBiYWNrZ3JvdW5kfGVufDB8fHx8MTc3NjU0MzYzMHww&ixlib=rb-4.1.0&q=85",
+        "description": "Female Profile Placeholder 1",
+        "category": "profile_placeholder"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1603731941203-831bd8370152?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA4Mzl8MHwxfHNlYXJjaHw0fHxwb3J0cmFpdCUyMGRhcmslMjBiYWNrZ3JvdW5kfGVufDB8fHx8MTc3NjU0MzYzMHww&ixlib=rb-4.1.0&q=85",
+        "description": "Male Profile Placeholder 2",
+        "category": "profile_placeholder"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1761437855740-c894da924d79?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDF8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBkYXJrJTIwZ29sZCUyMGJhY2tncm91bmR8ZW58MHx8fHwxNzc2NTQzNjMwfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Gold and dark texture background",
+        "category": "background_texture"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1770541025973-dfc3c4c23fad?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzN8MHwxfHNlYXJjaHwxfHxsdXh1cnklMjBiYXIlMjByZXN0YXVyYW50fGVufDB8fHx8MTc3NjU0MzYzMHww&ixlib=rb-4.1.0&q=85",
+        "description": "Luxury Bar Venue",
+        "category": "venue_placeholder"
+      }
+    ],
+    "icons": {
+      "library": "@phosphor-icons/react",
+      "style": "Duotone for high-end feel"
+    }
+  },
+  "instructions_to_main_agent": [
+    "This is a React Native Expo app. Adapt web-centric styling principles (Tailwind) to NativeWind or standard React Native StyleSheet where necessary.",
+    "Do NOT use 'hover:' classes for touch devices unless supported seamlessly via Pressable states.",
+    "Use Playfair Display for headings and Manrope for body text. Load fonts via Expo Google Fonts.",
+    "Implement swipe cards using React Native Reanimated and React Native Gesture Handler for smooth 60fps animations.",
+    "The 3 profile tiers MUST visually differentiate: Tier 1 (Initial) uses standard dark mode. Tier 2 ('possible') introduces gold accent borders (#D4AF37). Tier 3 ('getting spicy') applies deep red glowing accents (#8B0000).",
+    "For the check-in map feature, integrate react-native-maps with a custom dark/night map JSON style to match the luxury aesthetic.",
+    "For venues, use the provided luxury bar venue image as a fallback.",
+    "Include data-testid='...' for all interactive elements to support robust automated testing."
+  ]
+}
