@@ -1,15 +1,22 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Query, UploadFile, File
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
+from pydantic import BaseModel, Field, EmailStr
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime
-
+from datetime import datetime, timezone, timedelta
+import jwt
+import bcrypt
+import httpx
+import math
+from enum import Enum
+import base64
+import random
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -17,40 +24,1346 @@ load_dotenv(ROOT_DIR / '.env')
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ.get('DB_NAME', 'ember_dating')]
 
-# Create the main app without a prefix
-app = FastAPI()
+# External API Keys
+GOOGLE_PLACES_API_KEY = os.environ.get('GOOGLE_PLACES_API_KEY', 'AIzaSyDgMiVaxD_LpvCBNt07SI6ppzTf5L8rm0U')
+TICKETMASTER_API_KEY = os.environ.get('TICKETMASTER_API_KEY', 'yGxqfRWL6whI5euH7hsAsr2xKdXQau1A')
+KLIPY_API_KEY = os.environ.get('KLIPY_API_KEY', 'ZDIgmhjYikNJKk0C3chqAAQcB2uygu1N26FVW1BTGrLbZVk2ZqYDd9gMMkKCwAwl')
+FACEBOOK_APP_ID = os.environ.get('FACEBOOK_APP_ID', '602501115970826')
+
+JWT_SECRET = os.environ.get('JWT_SECRET', 'ember_dating_super_secret_key_2024')
+JWT_ALGORITHM = "HS256"
+
+# Create the main app
+app = FastAPI(title="Here and Now Dating API", version="1.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+security = HTTPBearer(auto_error=False)
 
-# Define Models
-class StatusCheck(BaseModel):
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+# ==================== ENUMS ====================
+class MemberType(str, Enum):
+    GAMER = "gamer"
+    WORKOUT_JUNKIE = "workout_junkie"
+    AVID_READER = "avid_reader"
+    WORLD_TRAVELER = "world_traveler"
+    FOODIE = "foodie"
+    MUSIC_LOVER = "music_lover"
+    OUTDOOR_ADVENTURER = "outdoor_adventurer"
+    CREATIVE_ARTIST = "creative_artist"
+    TECH_ENTHUSIAST = "tech_enthusiast"
+    MOVIE_BUFF = "movie_buff"
+
+class ProfileTier(str, Enum):
+    INITIAL = "initial"  # Single pic + caption + conversation starter
+    POSSIBLE = "possible"  # 2-3 more photos + essential fields
+    SPICY = "spicy"  # Full profile + messaging
+
+class CaptionType(str, Enum):
+    GYM = "me heading to the gym"
+    BINGING = "me getting comfy for some binging"
+    ERRANDS = "me everyday running errands"
+
+class VerificationStatus(str, Enum):
+    UNVERIFIED = "unverified"
+    PENDING = "pending"
+    VERIFIED = "verified"
+    META_VERIFIED = "meta_verified"
+
+# ==================== MODELS ====================
+class ConversationStarter(BaseModel):
+    question: str
+    answer: str
+
+class UserLocation(BaseModel):
+    latitude: float
+    longitude: float
+    city: Optional[str] = None
+    country: Optional[str] = None
+
+class UserProfile(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    email: EmailStr
+    password_hash: Optional[str] = None
+    
+    # Tier 1 - Initial Profile (for swiping)
+    first_name: str
+    primary_photo: Optional[str] = None  # base64 encoded
+    caption_type: CaptionType = CaptionType.ERRANDS
+    conversation_starter: Optional[ConversationStarter] = None
+    
+    # Tier 2 - Possible (after mutual swipe)
+    last_name: Optional[str] = None
+    additional_photos: List[str] = []  # 2-3 more photos, base64 encoded
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    looking_for: Optional[str] = None
+    height: Optional[str] = None
+    body_type: Optional[str] = None
+    ethnicity: Optional[str] = None
+    religion: Optional[str] = None
+    education: Optional[str] = None
+    occupation: Optional[str] = None
+    company: Optional[str] = None
+    income_range: Optional[str] = None
+    
+    # Tier 3 - Getting Spicy (full profile + messaging)
+    bio: Optional[str] = None
+    interests: List[str] = []
+    hobbies: List[str] = []
+    favorite_music: Optional[str] = None
+    favorite_movies: Optional[str] = None
+    favorite_books: Optional[str] = None
+    favorite_foods: Optional[str] = None
+    languages: List[str] = []
+    zodiac_sign: Optional[str] = None
+    drinking: Optional[str] = None
+    smoking: Optional[str] = None
+    kids: Optional[str] = None
+    pets: Optional[str] = None
+    relationship_goal: Optional[str] = None
+    
+    # Activity & Fitness
+    walking_speed: Optional[float] = None  # mph
+    running_speed: Optional[float] = None  # mph
+    fitness_level: Optional[str] = None
+    
+    # Location & Settings
+    location: Optional[UserLocation] = None
+    max_distance: int = 50  # miles
+    age_range_min: int = 18
+    age_range_max: int = 99
+    
+    # Member Type & Preferences
+    member_types: List[MemberType] = []
+    preferred_member_types: List[MemberType] = []
+    
+    # Verification
+    verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    id_photo: Optional[str] = None
+    selfie_photo: Optional[str] = None
+    meta_access_token: Optional[str] = None
+    
+    # Metrics
+    profile_views: int = 0
+    likes_received: int = 0
+    likes_given: int = 0
+    matches_possible: int = 0
+    matches_spicy: int = 0
+    
+    # Swipe limits (resets daily)
+    swipes_today: int = 0
+    last_swipe_reset: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    
+    # Timestamps
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    last_active: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str
+    first_name: str
+    caption_type: CaptionType = CaptionType.ERRANDS
 
-# Add your routes to the router instead of directly to app
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserUpdate(BaseModel):
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    primary_photo: Optional[str] = None
+    additional_photos: Optional[List[str]] = None
+    caption_type: Optional[CaptionType] = None
+    conversation_starter: Optional[ConversationStarter] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    looking_for: Optional[str] = None
+    height: Optional[str] = None
+    body_type: Optional[str] = None
+    ethnicity: Optional[str] = None
+    religion: Optional[str] = None
+    education: Optional[str] = None
+    occupation: Optional[str] = None
+    company: Optional[str] = None
+    income_range: Optional[str] = None
+    bio: Optional[str] = None
+    interests: Optional[List[str]] = None
+    hobbies: Optional[List[str]] = None
+    favorite_music: Optional[str] = None
+    favorite_movies: Optional[str] = None
+    favorite_books: Optional[str] = None
+    favorite_foods: Optional[str] = None
+    languages: Optional[List[str]] = None
+    zodiac_sign: Optional[str] = None
+    drinking: Optional[str] = None
+    smoking: Optional[str] = None
+    kids: Optional[str] = None
+    pets: Optional[str] = None
+    relationship_goal: Optional[str] = None
+    walking_speed: Optional[float] = None
+    running_speed: Optional[float] = None
+    fitness_level: Optional[str] = None
+    location: Optional[UserLocation] = None
+    max_distance: Optional[int] = None
+    age_range_min: Optional[int] = None
+    age_range_max: Optional[int] = None
+    member_types: Optional[List[MemberType]] = None
+    preferred_member_types: Optional[List[MemberType]] = None
+
+class Match(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    target_user_id: str
+    tier: ProfileTier = ProfileTier.INITIAL
+    user_approved: bool = False
+    target_approved: bool = False
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class Swipe(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    target_user_id: str
+    direction: str  # "left" or "right"
+    tier: ProfileTier = ProfileTier.INITIAL
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class Message(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    match_id: str
+    sender_id: str
+    receiver_id: str
+    content: str
+    content_type: str = "text"  # text, gif, image
+    gif_url: Optional[str] = None
+    read: bool = False
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class MessageCreate(BaseModel):
+    match_id: str
+    receiver_id: str
+    content: str
+    content_type: str = "text"
+    gif_url: Optional[str] = None
+
+class Venue(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    place_id: str  # Google Places ID
+    name: str
+    category: str  # bar, restaurant, coffee_shop, park, athletic_field, etc.
+    address: str
+    latitude: float
+    longitude: float
+    rating: Optional[float] = None
+    photo_url: Optional[str] = None
+    cached_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class Event(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    event_id: str  # Ticketmaster event ID
+    name: str
+    venue_name: str
+    category: str
+    start_date: datetime
+    latitude: float
+    longitude: float
+    image_url: Optional[str] = None
+    ticket_url: Optional[str] = None
+    cached_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class CheckIn(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    venue_id: Optional[str] = None
+    event_id: Optional[str] = None
+    venue_name: str
+    latitude: float
+    longitude: float
+    checked_in_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    checked_out_at: Optional[datetime] = None
+
+class CheckInCreate(BaseModel):
+    venue_id: Optional[str] = None
+    event_id: Optional[str] = None
+    venue_name: str
+    latitude: float
+    longitude: float
+
+class GameScore(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    match_id: str
+    game_type: str  # trivia, music_trivia
+    score: int
+    questions_answered: int
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+# ==================== HELPER FUNCTIONS ====================
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+
+def verify_password(password: str, password_hash: str) -> bool:
+    return bcrypt.checkpw(password.encode(), password_hash.encode())
+
+def create_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": datetime.now(timezone.utc) + timedelta(days=30),
+        "iat": datetime.now(timezone.utc)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def decode_token(token: str) -> Dict:
+    try:
+        return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> Dict:
+    if not credentials:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    payload = decode_token(credentials.credentials)
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+def calculate_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Calculate distance between two points in miles using Haversine formula"""
+    R = 3959  # Earth's radius in miles
+    
+    lat1_rad = math.radians(lat1)
+    lat2_rad = math.radians(lat2)
+    delta_lat = math.radians(lat2 - lat1)
+    delta_lon = math.radians(lon2 - lon1)
+    
+    a = math.sin(delta_lat/2)**2 + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(delta_lon/2)**2
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
+    
+    return R * c
+
+# ==================== CONVERSATION STARTERS ====================
+CONVERSATION_STARTERS = [
+    "What's the best trip you've ever taken?",
+    "What would your perfect weekend look like?",
+    "If you could have dinner with anyone, living or dead, who would it be?",
+    "What's your go-to comfort food?",
+    "What's a skill you'd love to learn?",
+    "What's the last show you binge-watched?",
+    "Beach vacation or mountain getaway?",
+    "What's your hidden talent?",
+    "Coffee or tea person?",
+    "What's your favorite way to unwind after a long day?",
+    "What's on your bucket list?",
+    "If you won the lottery, what's the first thing you'd do?",
+    "What's your guilty pleasure song?",
+    "Early bird or night owl?",
+    "What's the best advice you've ever received?"
+]
+
+# ==================== AUTH ENDPOINTS ====================
+@api_router.post("/auth/register")
+async def register(user_data: UserCreate):
+    """Register a new user"""
+    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    user = UserProfile(
+        email=user_data.email,
+        password_hash=hash_password(user_data.password),
+        first_name=user_data.first_name,
+        caption_type=user_data.caption_type,
+        conversation_starter=ConversationStarter(
+            question=random.choice(CONVERSATION_STARTERS),
+            answer=""
+        )
+    )
+    
+    await db.users.insert_one(user.model_dump())
+    token = create_token(user.id, user.email)
+    
+    return {
+        "token": token,
+        "user": {k: v for k, v in user.model_dump().items() if k != "password_hash" and k != "_id"}
+    }
+
+@api_router.post("/auth/login")
+async def login(login_data: UserLogin):
+    """Login with email and password"""
+    user = await db.users.find_one({"email": login_data.email}, {"_id": 0})
+    if not user or not verify_password(login_data.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    # Update last active
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"last_active": datetime.now(timezone.utc)}}
+    )
+    
+    token = create_token(user["id"], user["email"])
+    user_response = {k: v for k, v in user.items() if k != "password_hash" and k != "_id"}
+    
+    return {"token": token, "user": user_response}
+
+@api_router.post("/auth/google")
+async def google_auth(id_token: str, user_info: Dict):
+    """Authenticate with Google"""
+    email = user_info.get("email")
+    if not email:
+        raise HTTPException(status_code=400, detail="Email required")
+    
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    
+    if existing:
+        token = create_token(existing["id"], existing["email"])
+        return {"token": token, "user": {k: v for k, v in existing.items() if k != "password_hash" and k != "_id"}}
+    
+    # Create new user from Google info
+    user = UserProfile(
+        email=email,
+        first_name=user_info.get("given_name", "User"),
+        last_name=user_info.get("family_name"),
+        primary_photo=user_info.get("picture"),
+        conversation_starter=ConversationStarter(
+            question=random.choice(CONVERSATION_STARTERS),
+            answer=""
+        )
+    )
+    
+    await db.users.insert_one(user.model_dump())
+    token = create_token(user.id, user.email)
+    
+    return {
+        "token": token,
+        "user": {k: v for k, v in user.model_dump().items() if k != "password_hash" and k != "_id"}
+    }
+
+@api_router.post("/auth/apple")
+async def apple_auth(id_token: str, user_info: Dict):
+    """Authenticate with Apple"""
+    email = user_info.get("email")
+    if not email:
+        raise HTTPException(status_code=400, detail="Email required")
+    
+    existing = await db.users.find_one({"email": email}, {"_id": 0})
+    
+    if existing:
+        token = create_token(existing["id"], existing["email"])
+        return {"token": token, "user": {k: v for k, v in existing.items() if k != "password_hash" and k != "_id"}}
+    
+    user = UserProfile(
+        email=email,
+        first_name=user_info.get("given_name", "User"),
+        last_name=user_info.get("family_name"),
+        conversation_starter=ConversationStarter(
+            question=random.choice(CONVERSATION_STARTERS),
+            answer=""
+        )
+    )
+    
+    await db.users.insert_one(user.model_dump())
+    token = create_token(user.id, user.email)
+    
+    return {
+        "token": token,
+        "user": {k: v for k, v in user.model_dump().items() if k != "password_hash" and k != "_id"}
+    }
+
+# ==================== USER PROFILE ENDPOINTS ====================
+@api_router.get("/users/me")
+async def get_current_user_profile(current_user: Dict = Depends(get_current_user)):
+    """Get current user's profile"""
+    return {k: v for k, v in current_user.items() if k != "password_hash" and k != "_id"}
+
+@api_router.put("/users/me")
+async def update_user_profile(
+    update_data: UserUpdate,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Update current user's profile"""
+    update_dict = {k: v for k, v in update_data.model_dump().items() if v is not None}
+    update_dict["updated_at"] = datetime.now(timezone.utc)
+    
+    if update_dict:
+        await db.users.update_one(
+            {"id": current_user["id"]},
+            {"$set": update_dict}
+        )
+    
+    updated_user = await db.users.find_one({"id": current_user["id"]}, {"_id": 0})
+    return {k: v for k, v in updated_user.items() if k != "password_hash" and k != "_id"}
+
+@api_router.get("/users/{user_id}")
+async def get_user_profile(
+    user_id: str,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get another user's profile based on match tier"""
+    # Check if there's a match between users
+    match = await db.matches.find_one({
+        "$or": [
+            {"user_id": current_user["id"], "target_user_id": user_id},
+            {"user_id": user_id, "target_user_id": current_user["id"]}
+        ]
+    }, {"_id": 0})
+    
+    user = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Increment profile views
+    await db.users.update_one(
+        {"id": user_id},
+        {"$inc": {"profile_views": 1}}
+    )
+    
+    # Determine what to show based on tier
+    tier = match.get("tier", ProfileTier.INITIAL) if match else ProfileTier.INITIAL
+    
+    # Base fields (Tier 1 - Initial)
+    tier1_fields = ["id", "first_name", "primary_photo", "caption_type", 
+                    "conversation_starter", "member_types", "verification_status", "age"]
+    
+    # Tier 2 - Possible
+    tier2_fields = tier1_fields + ["last_name", "additional_photos", "gender", "looking_for",
+                                    "height", "body_type", "ethnicity", "religion", "education",
+                                    "occupation", "company", "location"]
+    
+    # Tier 3 - Spicy (full profile)
+    tier3_fields = list(user.keys())
+    
+    if tier == ProfileTier.SPICY:
+        allowed_fields = tier3_fields
+    elif tier == ProfileTier.POSSIBLE:
+        allowed_fields = tier2_fields
+    else:
+        allowed_fields = tier1_fields
+    
+    filtered_user = {k: v for k, v in user.items() if k in allowed_fields and k != "password_hash" and k != "_id"}
+    filtered_user["current_tier"] = tier
+    
+    return filtered_user
+
+@api_router.get("/users/me/metrics")
+async def get_user_metrics(current_user: Dict = Depends(get_current_user)):
+    """Get user's metrics dashboard"""
+    return {
+        "profile_views": current_user.get("profile_views", 0),
+        "likes_received": current_user.get("likes_received", 0),
+        "likes_given": current_user.get("likes_given", 0),
+        "matches_possible": current_user.get("matches_possible", 0),
+        "matches_spicy": current_user.get("matches_spicy", 0),
+        "views_to_likes_ratio": round(
+            current_user.get("likes_received", 0) / max(current_user.get("profile_views", 1), 1) * 100, 1
+        ),
+        "likes_to_spicy_ratio": round(
+            current_user.get("matches_spicy", 0) / max(current_user.get("matches_possible", 1), 1) * 100, 1
+        ),
+        "swipes_today": current_user.get("swipes_today", 0),
+        "swipes_remaining": 10 - current_user.get("swipes_today", 0)
+    }
+
+# ==================== DISCOVERY & SWIPE ENDPOINTS ====================
+@api_router.get("/discover")
+async def discover_users(
+    current_user: Dict = Depends(get_current_user),
+    limit: int = Query(default=10, le=50)
+):
+    """Get users to swipe on based on preferences and location"""
+    user_location = current_user.get("location")
+    max_distance = current_user.get("max_distance", 50)
+    age_min = current_user.get("age_range_min", 18)
+    age_max = current_user.get("age_range_max", 99)
+    preferred_types = current_user.get("preferred_member_types", [])
+    
+    # Get users already swiped on
+    swiped = await db.swipes.find(
+        {"user_id": current_user["id"]},
+        {"target_user_id": 1, "_id": 0}
+    ).to_list(10000)
+    swiped_ids = [s["target_user_id"] for s in swiped]
+    swiped_ids.append(current_user["id"])  # Exclude self
+    
+    # Build query - age is optional, so use $or to include users without age
+    query = {
+        "id": {"$nin": swiped_ids},
+        "$or": [
+            {"age": {"$gte": age_min, "$lte": age_max}},
+            {"age": {"$exists": False}},
+            {"age": None}
+        ]
+    }
+    
+    if preferred_types:
+        query["member_types"] = {"$in": preferred_types}
+    
+    # Get potential matches
+    users = await db.users.find(query, {"_id": 0}).to_list(limit * 3)
+    
+    # Filter by distance if location available
+    if user_location:
+        filtered_users = []
+        for user in users:
+            if user.get("location"):
+                distance = calculate_distance(
+                    user_location["latitude"], user_location["longitude"],
+                    user["location"]["latitude"], user["location"]["longitude"]
+                )
+                if distance <= max_distance:
+                    user["distance"] = round(distance, 1)
+                    filtered_users.append(user)
+            else:
+                filtered_users.append(user)
+        users = filtered_users[:limit]
+    else:
+        users = users[:limit]
+    
+    # Return only tier 1 fields for swiping
+    tier1_fields = ["id", "first_name", "primary_photo", "caption_type", 
+                    "conversation_starter", "member_types", "verification_status", 
+                    "age", "distance"]
+    
+    return [{k: v for k, v in u.items() if k in tier1_fields} for u in users]
+
+@api_router.post("/swipe")
+async def swipe(
+    target_user_id: str,
+    direction: str,  # "left" or "right"
+    current_user: Dict = Depends(get_current_user)
+):
+    """Swipe on a user"""
+    # Check daily swipe limit
+    last_reset = current_user.get("last_swipe_reset")
+    if last_reset:
+        if isinstance(last_reset, str):
+            last_reset = datetime.fromisoformat(last_reset.replace('Z', '+00:00'))
+        # Ensure timezone-aware comparison
+        if last_reset.tzinfo is None:
+            last_reset = last_reset.replace(tzinfo=timezone.utc)
+        elif not hasattr(last_reset, 'tzinfo'):
+            # Handle datetime objects from MongoDB
+            last_reset = last_reset.replace(tzinfo=timezone.utc) if last_reset.tzinfo is None else last_reset
+        if (datetime.now(timezone.utc) - last_reset).days >= 1:
+            # Reset swipes
+            await db.users.update_one(
+                {"id": current_user["id"]},
+                {"$set": {"swipes_today": 0, "last_swipe_reset": datetime.now(timezone.utc)}}
+            )
+            current_user["swipes_today"] = 0
+    
+    if direction == "right" and current_user.get("swipes_today", 0) >= 10:
+        raise HTTPException(status_code=429, detail="Daily swipe limit reached (10 right swipes per day)")
+    
+    # Record swipe
+    swipe = Swipe(
+        user_id=current_user["id"],
+        target_user_id=target_user_id,
+        direction=direction
+    )
+    await db.swipes.insert_one(swipe.model_dump())
+    
+    # Update swipe count for right swipes
+    if direction == "right":
+        await db.users.update_one(
+            {"id": current_user["id"]},
+            {"$inc": {"swipes_today": 1, "likes_given": 1}}
+        )
+        
+        # Update target's likes received
+        await db.users.update_one(
+            {"id": target_user_id},
+            {"$inc": {"likes_received": 1}}
+        )
+        
+        # Check for mutual like (match)
+        mutual_swipe = await db.swipes.find_one({
+            "user_id": target_user_id,
+            "target_user_id": current_user["id"],
+            "direction": "right"
+        }, {"_id": 0})
+        
+        if mutual_swipe:
+            # Create match at POSSIBLE tier
+            match = Match(
+                user_id=current_user["id"],
+                target_user_id=target_user_id,
+                tier=ProfileTier.POSSIBLE,
+                user_approved=True,
+                target_approved=True
+            )
+            await db.matches.insert_one(match.model_dump())
+            
+            # Update metrics
+            await db.users.update_one(
+                {"id": current_user["id"]},
+                {"$inc": {"matches_possible": 1}}
+            )
+            await db.users.update_one(
+                {"id": target_user_id},
+                {"$inc": {"matches_possible": 1}}
+            )
+            
+            return {"matched": True, "match_id": match.id, "tier": ProfileTier.POSSIBLE}
+    
+    return {"matched": False}
+
+# ==================== MATCH ENDPOINTS ====================
+@api_router.get("/matches")
+async def get_matches(
+    tier: Optional[ProfileTier] = None,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get user's matches"""
+    query = {
+        "$or": [
+            {"user_id": current_user["id"]},
+            {"target_user_id": current_user["id"]}
+        ]
+    }
+    
+    if tier:
+        query["tier"] = tier
+    
+    matches = await db.matches.find(query, {"_id": 0}).to_list(1000)
+    
+    # Get user details for each match
+    result = []
+    for match in matches:
+        other_user_id = match["target_user_id"] if match["user_id"] == current_user["id"] else match["user_id"]
+        other_user = await db.users.find_one({"id": other_user_id}, {"_id": 0})
+        
+        if other_user:
+            # Filter fields based on tier
+            tier_value = match.get("tier", ProfileTier.INITIAL)
+            
+            if tier_value == ProfileTier.SPICY:
+                user_data = {k: v for k, v in other_user.items() if k != "password_hash" and k != "_id"}
+            elif tier_value == ProfileTier.POSSIBLE:
+                tier2_fields = ["id", "first_name", "last_name", "primary_photo", "additional_photos",
+                               "age", "gender", "caption_type", "conversation_starter", "member_types",
+                               "verification_status", "location", "occupation"]
+                user_data = {k: v for k, v in other_user.items() if k in tier2_fields}
+            else:
+                tier1_fields = ["id", "first_name", "primary_photo", "caption_type", 
+                               "conversation_starter", "member_types", "verification_status", "age"]
+                user_data = {k: v for k, v in other_user.items() if k in tier1_fields}
+            
+            result.append({
+                "match_id": match["id"],
+                "tier": tier_value,
+                "user": user_data,
+                "created_at": match["created_at"]
+            })
+    
+    return result
+
+@api_router.post("/matches/{match_id}/upgrade")
+async def upgrade_match(
+    match_id: str,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Approve upgrading match to next tier"""
+    match = await db.matches.find_one({"id": match_id}, {"_id": 0})
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    
+    # Verify user is part of match
+    if current_user["id"] not in [match["user_id"], match["target_user_id"]]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    current_tier = match.get("tier", ProfileTier.INITIAL)
+    
+    # Check if already at highest tier
+    if current_tier == ProfileTier.SPICY:
+        return {"message": "Already at highest tier", "tier": current_tier}
+    
+    # Determine which user approved
+    is_user = match["user_id"] == current_user["id"]
+    approval_field = "user_approved" if is_user else "target_approved"
+    
+    await db.matches.update_one(
+        {"id": match_id},
+        {"$set": {approval_field: True}}
+    )
+    
+    # Check if both approved
+    updated_match = await db.matches.find_one({"id": match_id}, {"_id": 0})
+    
+    if updated_match["user_approved"] and updated_match["target_approved"]:
+        # Upgrade tier
+        new_tier = ProfileTier.SPICY if current_tier == ProfileTier.POSSIBLE else ProfileTier.POSSIBLE
+        
+        await db.matches.update_one(
+            {"id": match_id},
+            {"$set": {"tier": new_tier, "user_approved": False, "target_approved": False}}
+        )
+        
+        # Update metrics if upgrading to spicy
+        if new_tier == ProfileTier.SPICY:
+            await db.users.update_one({"id": match["user_id"]}, {"$inc": {"matches_spicy": 1}})
+            await db.users.update_one({"id": match["target_user_id"]}, {"$inc": {"matches_spicy": 1}})
+        
+        return {"message": "Match upgraded", "tier": new_tier, "both_approved": True}
+    
+    return {"message": "Waiting for other user to approve", "tier": current_tier, "both_approved": False}
+
+# ==================== MESSAGING ENDPOINTS ====================
+@api_router.get("/matches/{match_id}/messages")
+async def get_messages(
+    match_id: str,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get messages for a match (only for SPICY tier)"""
+    match = await db.matches.find_one({"id": match_id}, {"_id": 0})
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    
+    if current_user["id"] not in [match["user_id"], match["target_user_id"]]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if match.get("tier") != ProfileTier.SPICY:
+        raise HTTPException(status_code=403, detail="Messaging requires SPICY tier")
+    
+    messages = await db.messages.find(
+        {"match_id": match_id},
+        {"_id": 0}
+    ).sort("created_at", 1).to_list(1000)
+    
+    # Mark messages as read
+    await db.messages.update_many(
+        {"match_id": match_id, "receiver_id": current_user["id"], "read": False},
+        {"$set": {"read": True}}
+    )
+    
+    return messages
+
+@api_router.post("/matches/{match_id}/messages")
+async def send_message(
+    match_id: str,
+    message_data: MessageCreate,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Send a message in a match (only for SPICY tier)"""
+    match = await db.matches.find_one({"id": match_id}, {"_id": 0})
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    
+    if current_user["id"] not in [match["user_id"], match["target_user_id"]]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if match.get("tier") != ProfileTier.SPICY:
+        raise HTTPException(status_code=403, detail="Messaging requires SPICY tier")
+    
+    message = Message(
+        match_id=match_id,
+        sender_id=current_user["id"],
+        receiver_id=message_data.receiver_id,
+        content=message_data.content,
+        content_type=message_data.content_type,
+        gif_url=message_data.gif_url
+    )
+    
+    await db.messages.insert_one(message.model_dump())
+    
+    return message.model_dump()
+
+# ==================== KLIPY GIF ENDPOINTS ====================
+@api_router.get("/gifs/search")
+async def search_gifs(
+    query: str,
+    limit: int = Query(default=20, le=50),
+    current_user: Dict = Depends(get_current_user)
+):
+    """Search for GIFs using Klipy API"""
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                "https://api.klipy.co/v1/gifs/search",
+                params={"q": query, "limit": limit},
+                headers={"Authorization": f"Bearer {KLIPY_API_KEY}"}
+            )
+            if response.status_code == 200:
+                return response.json()
+            else:
+                logger.error(f"Klipy API error: {response.status_code}")
+                return {"gifs": []}
+        except Exception as e:
+            logger.error(f"Klipy API error: {e}")
+            return {"gifs": []}
+
+@api_router.get("/gifs/trending")
+async def get_trending_gifs(
+    limit: int = Query(default=20, le=50),
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get trending GIFs from Klipy"""
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                "https://api.klipy.co/v1/gifs/trending",
+                params={"limit": limit},
+                headers={"Authorization": f"Bearer {KLIPY_API_KEY}"}
+            )
+            if response.status_code == 200:
+                return response.json()
+            else:
+                return {"gifs": []}
+        except Exception as e:
+            logger.error(f"Klipy API error: {e}")
+            return {"gifs": []}
+
+# ==================== VENUES & EVENTS ENDPOINTS ====================
+@api_router.get("/venues/nearby")
+async def get_nearby_venues(
+    latitude: float,
+    longitude: float,
+    radius: int = Query(default=5000, le=50000),  # meters
+    category: Optional[str] = None,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get nearby venues using Google Places API"""
+    # Map categories to Google Places types
+    category_map = {
+        "bar": "bar",
+        "restaurant": "restaurant",
+        "coffee_shop": "cafe",
+        "park": "park",
+        "athletic_field": "stadium",
+        "concert_venue": "night_club",
+        "amusement_park": "amusement_park",
+        "shopping_mall": "shopping_mall"
+    }
+    
+    place_type = category_map.get(category, "establishment")
+    
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                "https://maps.googleapis.com/maps/api/place/nearbysearch/json",
+                params={
+                    "location": f"{latitude},{longitude}",
+                    "radius": radius,
+                    "type": place_type,
+                    "key": GOOGLE_PLACES_API_KEY
+                }
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                venues = []
+                
+                for place in data.get("results", []):
+                    venue = {
+                        "id": str(uuid.uuid4()),
+                        "place_id": place.get("place_id"),
+                        "name": place.get("name"),
+                        "category": category or "venue",
+                        "address": place.get("vicinity", ""),
+                        "latitude": place["geometry"]["location"]["lat"],
+                        "longitude": place["geometry"]["location"]["lng"],
+                        "rating": place.get("rating"),
+                        "photo_url": None
+                    }
+                    
+                    # Get photo URL if available
+                    if place.get("photos"):
+                        photo_ref = place["photos"][0].get("photo_reference")
+                        if photo_ref:
+                            venue["photo_url"] = f"https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference={photo_ref}&key={GOOGLE_PLACES_API_KEY}"
+                    
+                    # Calculate distance
+                    venue["distance"] = round(calculate_distance(
+                        latitude, longitude,
+                        venue["latitude"], venue["longitude"]
+                    ), 2)
+                    
+                    venues.append(venue)
+                
+                return {"venues": venues}
+            else:
+                logger.error(f"Google Places API error: {response.status_code}")
+                return {"venues": []}
+        except Exception as e:
+            logger.error(f"Google Places API error: {e}")
+            return {"venues": []}
+
+@api_router.get("/events/nearby")
+async def get_nearby_events(
+    latitude: float,
+    longitude: float,
+    radius: int = Query(default=25, le=100),  # miles
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get nearby events using Ticketmaster API"""
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                "https://app.ticketmaster.com/discovery/v2/events.json",
+                params={
+                    "apikey": TICKETMASTER_API_KEY,
+                    "latlong": f"{latitude},{longitude}",
+                    "radius": radius,
+                    "unit": "miles",
+                    "size": 50
+                }
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                events = []
+                
+                embedded = data.get("_embedded", {})
+                for event in embedded.get("events", []):
+                    venue_info = event.get("_embedded", {}).get("venues", [{}])[0]
+                    location = venue_info.get("location", {})
+                    
+                    event_data = {
+                        "id": str(uuid.uuid4()),
+                        "event_id": event.get("id"),
+                        "name": event.get("name"),
+                        "venue_name": venue_info.get("name", "Unknown Venue"),
+                        "category": event.get("classifications", [{}])[0].get("segment", {}).get("name", "Event"),
+                        "start_date": event.get("dates", {}).get("start", {}).get("localDate"),
+                        "latitude": float(location.get("latitude", 0)),
+                        "longitude": float(location.get("longitude", 0)),
+                        "image_url": event.get("images", [{}])[0].get("url") if event.get("images") else None,
+                        "ticket_url": event.get("url")
+                    }
+                    
+                    if event_data["latitude"] and event_data["longitude"]:
+                        event_data["distance"] = round(calculate_distance(
+                            latitude, longitude,
+                            event_data["latitude"], event_data["longitude"]
+                        ), 2)
+                    
+                    events.append(event_data)
+                
+                return {"events": events}
+            else:
+                logger.error(f"Ticketmaster API error: {response.status_code}")
+                return {"events": []}
+        except Exception as e:
+            logger.error(f"Ticketmaster API error: {e}")
+            return {"events": []}
+
+# ==================== CHECK-IN ENDPOINTS ====================
+@api_router.post("/checkin")
+async def check_in(
+    checkin_data: CheckInCreate,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Check in to a venue or event"""
+    # Verify user is within 0.1 miles of the location
+    user_location = current_user.get("location")
+    if not user_location:
+        raise HTTPException(status_code=400, detail="User location required")
+    
+    distance = calculate_distance(
+        user_location["latitude"], user_location["longitude"],
+        checkin_data.latitude, checkin_data.longitude
+    )
+    
+    if distance > 0.1:
+        raise HTTPException(status_code=400, detail=f"You must be within 0.1 miles of the venue (current distance: {round(distance, 2)} miles)")
+    
+    # Check out of any existing check-in
+    await db.checkins.update_many(
+        {"user_id": current_user["id"], "checked_out_at": None},
+        {"$set": {"checked_out_at": datetime.now(timezone.utc)}}
+    )
+    
+    checkin = CheckIn(
+        user_id=current_user["id"],
+        venue_id=checkin_data.venue_id,
+        event_id=checkin_data.event_id,
+        venue_name=checkin_data.venue_name,
+        latitude=checkin_data.latitude,
+        longitude=checkin_data.longitude
+    )
+    
+    await db.checkins.insert_one(checkin.model_dump())
+    
+    return checkin.model_dump()
+
+@api_router.post("/checkout")
+async def check_out(current_user: Dict = Depends(get_current_user)):
+    """Check out of current venue"""
+    result = await db.checkins.update_one(
+        {"user_id": current_user["id"], "checked_out_at": None},
+        {"$set": {"checked_out_at": datetime.now(timezone.utc)}}
+    )
+    
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="No active check-in found")
+    
+    return {"message": "Checked out successfully"}
+
+@api_router.get("/checkins/active")
+async def get_active_checkin(current_user: Dict = Depends(get_current_user)):
+    """Get user's active check-in"""
+    checkin = await db.checkins.find_one(
+        {"user_id": current_user["id"], "checked_out_at": None},
+        {"_id": 0}
+    )
+    return checkin
+
+@api_router.get("/checkins/nearby")
+async def get_nearby_checkins(
+    latitude: float,
+    longitude: float,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get other users checked in nearby"""
+    # Get all active check-ins
+    checkins = await db.checkins.find(
+        {
+            "checked_out_at": None,
+            "user_id": {"$ne": current_user["id"]}
+        },
+        {"_id": 0}
+    ).to_list(1000)
+    
+    nearby = []
+    for checkin in checkins:
+        distance = calculate_distance(
+            latitude, longitude,
+            checkin["latitude"], checkin["longitude"]
+        )
+        
+        if distance <= 0.5:  # Within 0.5 miles
+            user = await db.users.find_one({"id": checkin["user_id"]}, {"_id": 0})
+            if user:
+                nearby.append({
+                    "user": {
+                        "id": user["id"],
+                        "first_name": user.get("first_name"),
+                        "primary_photo": user.get("primary_photo"),
+                        "member_types": user.get("member_types", [])
+                    },
+                    "venue_name": checkin["venue_name"],
+                    "distance": round(distance, 2)
+                })
+    
+    return {"nearby_users": nearby}
+
+# ==================== GAMES ENDPOINTS ====================
+@api_router.get("/games/trivia")
+async def get_trivia_questions(
+    count: int = Query(default=10, le=50),
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get trivia questions from jService API"""
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                f"https://jservice.io/api/random?count={count}"
+            )
+            
+            if response.status_code == 200:
+                questions = response.json()
+                return {
+                    "questions": [
+                        {
+                            "id": q.get("id"),
+                            "question": q.get("question"),
+                            "answer": q.get("answer"),
+                            "category": q.get("category", {}).get("title"),
+                            "value": q.get("value", 100)
+                        }
+                        for q in questions if q.get("question")
+                    ]
+                }
+            else:
+                return {"questions": []}
+        except Exception as e:
+            logger.error(f"jService API error: {e}")
+            return {"questions": []}
+
+@api_router.get("/games/music-trivia")
+async def get_music_trivia(
+    artist: Optional[str] = None,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Get music trivia from TheAudioDB API"""
+    async with httpx.AsyncClient() as client:
+        try:
+            # Get a random artist if none specified
+            if not artist:
+                # Get trending artists
+                response = await client.get(
+                    "https://www.theaudiodb.com/api/v1/json/2/trending.php",
+                    params={"country": "us", "type": "itunes", "format": "albums"}
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    trending = data.get("trending", [])
+                    if trending:
+                        artist = random.choice(trending).get("strArtist", "")
+            
+            if not artist:
+                return {"trivia": []}
+            
+            # Get artist info
+            response = await client.get(
+                "https://www.theaudiodb.com/api/v1/json/2/search.php",
+                params={"s": artist}
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                artists = data.get("artists", [])
+                
+                if artists:
+                    artist_data = artists[0]
+                    
+                    # Generate trivia questions
+                    trivia = []
+                    
+                    if artist_data.get("strBiographyEN"):
+                        trivia.append({
+                            "question": f"What year was {artist_data.get('strArtist')} formed?",
+                            "answer": artist_data.get("intFormedYear", "Unknown"),
+                            "category": "Music History"
+                        })
+                    
+                    if artist_data.get("strGenre"):
+                        trivia.append({
+                            "question": f"What genre is {artist_data.get('strArtist')} primarily known for?",
+                            "answer": artist_data.get("strGenre"),
+                            "category": "Music Genre"
+                        })
+                    
+                    if artist_data.get("strCountry"):
+                        trivia.append({
+                            "question": f"What country is {artist_data.get('strArtist')} from?",
+                            "answer": artist_data.get("strCountry"),
+                            "category": "Geography"
+                        })
+                    
+                    return {"trivia": trivia, "artist": artist_data.get("strArtist")}
+            
+            return {"trivia": []}
+        except Exception as e:
+            logger.error(f"TheAudioDB API error: {e}")
+            return {"trivia": []}
+
+@api_router.post("/games/score")
+async def submit_game_score(
+    match_id: str,
+    game_type: str,
+    score: int,
+    questions_answered: int,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Submit a game score"""
+    game_score = GameScore(
+        user_id=current_user["id"],
+        match_id=match_id,
+        game_type=game_type,
+        score=score,
+        questions_answered=questions_answered
+    )
+    
+    await db.game_scores.insert_one(game_score.model_dump())
+    
+    return game_score.model_dump()
+
+# ==================== VERIFICATION ENDPOINTS ====================
+@api_router.post("/verify/id")
+async def submit_id_verification(
+    id_photo: str,  # base64
+    selfie_photo: str,  # base64
+    current_user: Dict = Depends(get_current_user)
+):
+    """Submit ID and selfie for verification"""
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {
+            "$set": {
+                "id_photo": id_photo,
+                "selfie_photo": selfie_photo,
+                "verification_status": VerificationStatus.PENDING
+            }
+        }
+    )
+    
+    # In production, this would trigger an async verification process
+    # For now, we'll simulate immediate approval
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$set": {"verification_status": VerificationStatus.VERIFIED}}
+    )
+    
+    return {"message": "Verification submitted", "status": VerificationStatus.VERIFIED}
+
+@api_router.post("/verify/meta")
+async def verify_meta_account(
+    access_token: str,
+    current_user: Dict = Depends(get_current_user)
+):
+    """Verify Meta account status"""
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(
+                "https://graph.facebook.com/v20.0/me",
+                params={
+                    "fields": "id,name,verified,is_verified",
+                    "access_token": access_token
+                }
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                is_verified = data.get("verified", False) or data.get("is_verified", False)
+                
+                if is_verified:
+                    await db.users.update_one(
+                        {"id": current_user["id"]},
+                        {
+                            "$set": {
+                                "verification_status": VerificationStatus.META_VERIFIED,
+                                "meta_access_token": access_token
+                            }
+                        }
+                    )
+                    return {"message": "Meta verification successful", "status": VerificationStatus.META_VERIFIED}
+                else:
+                    return {"message": "Account not Meta verified", "status": current_user.get("verification_status")}
+            else:
+                raise HTTPException(status_code=400, detail="Failed to verify Meta account")
+        except Exception as e:
+            logger.error(f"Meta verification error: {e}")
+            raise HTTPException(status_code=500, detail="Verification failed")
+
+# ==================== UTILITY ENDPOINTS ====================
+@api_router.get("/conversation-starters")
+async def get_conversation_starters():
+    """Get list of conversation starter questions"""
+    return {"questions": CONVERSATION_STARTERS}
+
+@api_router.get("/member-types")
+async def get_member_types():
+    """Get list of member types"""
+    return {"types": [t.value for t in MemberType]}
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+    return {"message": "Here and Now Dating API", "version": "1.0.0"}
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -62,13 +1375,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
