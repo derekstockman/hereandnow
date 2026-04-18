@@ -1078,11 +1078,10 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
     marginBottom: 16,
-    shadowColor: COLORS.brand.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
+    ...(Platform.OS === 'web' 
+      ? { boxShadow: `0 4px 8px rgba(212,175,55,0.3)` } 
+      : { shadowColor: COLORS.brand.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 }
+    ),
   },
   primaryButtonText: {
     color: COLORS.text.inverse,
@@ -1247,7 +1246,6 @@ const styles = StyleSheet.create({
     right: 0,
     padding: 20,
     paddingBottom: 24,
-    background: 'linear-gradient(transparent, rgba(0,0,0,0.9))',
     backgroundColor: 'rgba(0,0,0,0.7)',
   },
   verificationBadge: {
