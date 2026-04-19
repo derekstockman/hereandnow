@@ -420,13 +420,19 @@ async def login(login_data: UserLogin):
     
     return {"token": token, "user": user_response}
 
+class SocialAuthRequest(BaseModel):
+    id_token: Optional[str] = None
+    email: EmailStr
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    photo_url: Optional[str] = None
+    provider: str = "google"  # "google" or "apple"
+    firebase_uid: Optional[str] = None
+
 @api_router.post("/auth/google")
-async def google_auth(id_token: str, user_info: Dict):
-    """Authenticate with Google"""
-    email = user_info.get("email")
-    if not email:
-        raise HTTPException(status_code=400, detail="Email required")
-    
+async def google_auth(req: SocialAuthRequest):
+    """Authenticate with Google (via Firebase)"""
+    email = req.email
     existing = await db.users.find_one({"email": email}, {"_id": 0})
     
     if existing:
@@ -436,9 +442,9 @@ async def google_auth(id_token: str, user_info: Dict):
     # Create new user from Google info
     user = UserProfile(
         email=email,
-        first_name=user_info.get("given_name", "User"),
-        last_name=user_info.get("family_name"),
-        primary_photo=user_info.get("picture"),
+        first_name=req.first_name or email.split("@")[0],
+        last_name=req.last_name,
+        primary_photo=req.photo_url,
         conversation_starter=ConversationStarter(
             question=random.choice(CONVERSATION_STARTERS),
             answer=""
@@ -454,12 +460,9 @@ async def google_auth(id_token: str, user_info: Dict):
     }
 
 @api_router.post("/auth/apple")
-async def apple_auth(id_token: str, user_info: Dict):
-    """Authenticate with Apple"""
-    email = user_info.get("email")
-    if not email:
-        raise HTTPException(status_code=400, detail="Email required")
-    
+async def apple_auth(req: SocialAuthRequest):
+    """Authenticate with Apple (via Firebase)"""
+    email = req.email
     existing = await db.users.find_one({"email": email}, {"_id": 0})
     
     if existing:
@@ -468,8 +471,8 @@ async def apple_auth(id_token: str, user_info: Dict):
     
     user = UserProfile(
         email=email,
-        first_name=user_info.get("given_name", "User"),
-        last_name=user_info.get("family_name"),
+        first_name=req.first_name or email.split("@")[0],
+        last_name=req.last_name,
         conversation_starter=ConversationStarter(
             question=random.choice(CONVERSATION_STARTERS),
             answer=""

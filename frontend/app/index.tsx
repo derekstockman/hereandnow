@@ -24,6 +24,7 @@ import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { signInWithGoogle, signInWithApple, firebaseSignOut, SocialUser } from './_firebase';
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 const { width, height } = Dimensions.get('window');
@@ -74,6 +75,8 @@ interface AuthContextType {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, firstName: string) => Promise<void>;
+  loginWithGoogle: () => Promise<void>;
+  loginWithApple: () => Promise<void>;
   logout: () => Promise<void>;
   updateUser: (data: Partial<User>) => void;
   refreshUser: () => Promise<void>;
@@ -146,7 +149,46 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     setUser(response.user);
   };
 
+  const loginWithGoogle = async () => {
+    const socialUser: SocialUser = await signInWithGoogle();
+    const response = await api.request('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: socialUser.email,
+        first_name: socialUser.first_name,
+        last_name: socialUser.last_name,
+        photo_url: socialUser.photo_url,
+        firebase_uid: socialUser.firebase_uid,
+        id_token: socialUser.id_token,
+        provider: 'google',
+      }),
+    });
+    await storage.setItem('authToken', response.token);
+    setToken(response.token);
+    setUser(response.user);
+  };
+
+  const loginWithApple = async () => {
+    const socialUser: SocialUser = await signInWithApple();
+    const response = await api.request('/auth/apple', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: socialUser.email,
+        first_name: socialUser.first_name,
+        last_name: socialUser.last_name,
+        photo_url: socialUser.photo_url,
+        firebase_uid: socialUser.firebase_uid,
+        id_token: socialUser.id_token,
+        provider: 'apple',
+      }),
+    });
+    await storage.setItem('authToken', response.token);
+    setToken(response.token);
+    setUser(response.user);
+  };
+
   const logout = async () => {
+    await firebaseSignOut();
     await storage.deleteItem('authToken');
     setToken(null);
     setUser(null);
@@ -166,7 +208,7 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout, updateUser, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, loading, login, register, loginWithGoogle, loginWithApple, logout, updateUser, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );
@@ -199,10 +241,11 @@ const WelcomeScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNaviga
 );
 
 const LoginScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate }) => {
-  const { login } = useAuth();
+  const { login, loginWithGoogle, loginWithApple } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [socialLoading, setSocialLoading] = useState<string | null>(null);
 
   const handleLogin = async () => {
     if (!email || !password) { Alert.alert('Error', 'Please fill all fields'); return; }
@@ -210,6 +253,20 @@ const LoginScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate
     try { await login(email, password); }
     catch (e: any) { Alert.alert('Login Failed', e.message); }
     finally { setLoading(false); }
+  };
+
+  const handleGoogle = async () => {
+    setSocialLoading('google');
+    try { await loginWithGoogle(); }
+    catch (e: any) { Alert.alert('Google Sign-In Failed', e.message || 'Unable to sign in with Google'); }
+    finally { setSocialLoading(null); }
+  };
+
+  const handleApple = async () => {
+    setSocialLoading('apple');
+    try { await loginWithApple(); }
+    catch (e: any) { Alert.alert('Apple Sign-In Failed', e.message || 'Unable to sign in with Apple'); }
+    finally { setSocialLoading(null); }
   };
 
   const handleBiometric = async () => {
@@ -256,12 +313,12 @@ const LoginScreen: React.FC<{ onNavigate: (s: string) => void }> = ({ onNavigate
 
           <View style={styles.socialButtonsContainer}>
             <TouchableOpacity testID="google-login-btn" style={styles.socialButton}
-              onPress={() => Alert.alert('Google Sign-In', 'Firebase Google Auth integration ready')}>
-              <Ionicons name="logo-google" size={24} color={COLORS.text.primary} />
+              onPress={handleGoogle} disabled={socialLoading !== null}>
+              {socialLoading === 'google' ? <ActivityIndicator color={COLORS.brand.primary} /> : <Ionicons name="logo-google" size={24} color={COLORS.text.primary} />}
             </TouchableOpacity>
             <TouchableOpacity testID="apple-login-btn" style={styles.socialButton}
-              onPress={() => Alert.alert('Apple Sign-In', 'Firebase Apple Auth integration ready')}>
-              <Ionicons name="logo-apple" size={24} color={COLORS.text.primary} />
+              onPress={handleApple} disabled={socialLoading !== null}>
+              {socialLoading === 'apple' ? <ActivityIndicator color={COLORS.brand.primary} /> : <Ionicons name="logo-apple" size={24} color={COLORS.text.primary} />}
             </TouchableOpacity>
             <TouchableOpacity testID="meta-login-btn" style={[styles.socialButton, { borderColor: '#4267B2' }]}
               onPress={handleMetaLogin}>

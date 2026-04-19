@@ -150,7 +150,9 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - Status: #10B981 (success), #EF4444 (error), #F59E0B (warning)
 
 ## Current Status
-- ✅ Authentication (email/password + biometric + Meta OAuth UI)
+- ✅ Authentication (email/password + biometric)
+- ✅ **Firebase Google & Apple Sign-In** (JS SDK integrated; backend exchanges Firebase user for MongoDB JWT)
+- ✅ Meta OAuth button (UI wired, ready for full OAuth flow)
 - ✅ User profiles with 30 fields (full editor with photo upload)
 - ✅ 3-tier profile system
 - ✅ Swipe-based matching
@@ -164,6 +166,5 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - ✅ 0.1 mile geolocation enforcement for check-ins
 - ✅ Chat UI with Klipy GIF picker
 - ✅ Trivia Games (General via jService, Music via TheAudioDB)
-- ⏳ Google/Apple Sign-In (UI ready, Firebase integration pending)
 - ⏳ Push notifications for matches/messages
 - ⏳ Real-time messaging (polling-based currently)
