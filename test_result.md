@@ -101,3 +101,51 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+user_problem_statement: |
+  Build "Here and Now" - a Bumble-style dating app with 3-tier progression (Initial -> Possible -> Getting Spicy),
+  Google/Apple/Biometric sign-on, 30-field profile, location search, swipe-based selection, mutual approvals,
+  venues DB (Places/Ticketmaster), trivia games, Klipy GIFs, Meta OAuth verification, ID verification,
+  user metrics, safety features (Block/Report), and an admin moderation dashboard.
+
+backend:
+  - task: "Admin Moderation Endpoints"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Verified via curl: /api/admin/me, /api/admin/reports?status=pending|resolved, /api/admin/reports/stats, /api/admin/reports/{id}/resolve (dismiss + ban_user), /api/admin/users/{id}/unban. Dismiss flow tested end-to-end and state transitions correctly in MongoDB."
+
+frontend:
+  - task: "Admin Moderation Dashboard Screen"
+    implemented: true
+    working: true
+    file: "frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "AdminDashboardScreen component added (was missing - only styles existed). Removed ~70 lines of duplicated styles. Verified UI via screenshot tool: stats cards (Pending/Banned/Users), filter chips (Pending/Resolved/All), report cards with reason badge, reported user avatar, description, admin note (for resolved), Dismiss + Ban User action buttons. Visible only to users with is_admin=true. TestID: admin-dashboard-btn, admin-filter-{pending|resolved|all}, dismiss-report-N, ban-user-N."
+
+metadata:
+  created_by: "main_agent"
+  version: "1.1"
+  test_sequence: 1
+  run_ui: false
+
+test_plan:
+  current_focus: []
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+agent_communication:
+  - agent: "main"
+    message: "Admin Moderation Dashboard feature is complete. Backend endpoints verified via curl; frontend UI verified via screenshot tool in mobile viewport (390x844). Dismiss action tested end-to-end (confirmed DB state transitions). Awaiting user verification + direction on next feature."

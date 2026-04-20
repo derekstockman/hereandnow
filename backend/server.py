@@ -156,6 +156,12 @@ class UserProfile(BaseModel):
     # Push notifications
     push_token: Optional[str] = None
     
+    # Moderation
+    is_admin: bool = False
+    is_banned: bool = False
+    banned_reason: Optional[str] = None
+    banned_at: Optional[datetime] = None
+    
     # Metrics
     profile_views: int = 0
     likes_received: int = 0
@@ -366,7 +372,15 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.get("is_banned"):
+        raise HTTPException(status_code=403, detail="Account has been suspended")
     return user
+
+async def get_current_admin(current_user: Dict = Depends(get_current_user)) -> Dict:
+    """Dependency that requires the current user to be an admin."""
+    if not current_user.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
 
 def calculate_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculate distance between two points in miles using Haversine formula"""
@@ -1652,6 +1666,115 @@ async def report_user(req: ReportRequest, current_user: Dict = Depends(get_curre
     await db.reports.insert_one(report.model_dump())
     logger.info(f"User {current_user['id']} reported {req.user_id} for {req.reason}")
     return {"status": "reported", "report_id": report.id}
+
+# ==================== ADMIN MODERATION ENDPOINTS ====================
+class ResolveReportRequest(BaseModel):
+    action: str  # "dismiss" | "ban_user"
+    admin_note: Optional[str] = None
+
+@api_router.get("/admin/me")
+async def admin_check(admin: Dict = Depends(get_current_admin)):
+    """Returns admin info (also used by frontend to detect admin status)."""
+    return {"is_admin": True, "id": admin["id"], "email": admin["email"]}
+
+@api_router.get("/admin/reports")
+async def list_reports(
+    status: Optional[str] = Query(default=None, description="pending | reviewed | resolved"),
+    admin: Dict = Depends(get_current_admin),
+):
+    """List reports with optional status filter. Enriches with reporter + reported user info."""
+    query = {"status": status} if status else {}
+    reports = await db.reports.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
+
+    result = []
+    for r in reports:
+        reporter = await db.users.find_one(
+            {"id": r["reporter_id"]},
+            {"_id": 0, "id": 1, "first_name": 1, "email": 1, "primary_photo": 1}
+        )
+        reported = await db.users.find_one(
+            {"id": r["reported_id"]},
+            {"_id": 0, "id": 1, "first_name": 1, "email": 1, "primary_photo": 1, "is_banned": 1}
+        )
+        # Count total reports against this user (for context)
+        total_reports_against = await db.reports.count_documents({"reported_id": r["reported_id"]})
+        result.append({
+            **r,
+            "reporter": reporter,
+            "reported": reported,
+            "total_reports_against": total_reports_against,
+        })
+    return result
+
+@api_router.get("/admin/reports/stats")
+async def report_stats(admin: Dict = Depends(get_current_admin)):
+    """Summary counts for dashboard header."""
+    pending = await db.reports.count_documents({"status": "pending"})
+    reviewed = await db.reports.count_documents({"status": "reviewed"})
+    resolved = await db.reports.count_documents({"status": "resolved"})
+    total_users = await db.users.count_documents({})
+    banned_users = await db.users.count_documents({"is_banned": True})
+    return {
+        "pending": pending,
+        "reviewed": reviewed,
+        "resolved": resolved,
+        "total_users": total_users,
+        "banned_users": banned_users,
+    }
+
+@api_router.post("/admin/reports/{report_id}/resolve")
+async def resolve_report(
+    report_id: str,
+    req: ResolveReportRequest,
+    admin: Dict = Depends(get_current_admin),
+):
+    """Resolve a report. Action = 'dismiss' (mark as resolved) or 'ban_user' (ban reported user + mark resolved)."""
+    report = await db.reports.find_one({"id": report_id}, {"_id": 0})
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    update = {
+        "status": "resolved",
+        "admin_note": req.admin_note,
+        "resolved_by": admin["id"],
+        "resolved_at": datetime.now(timezone.utc),
+    }
+    await db.reports.update_one({"id": report_id}, {"$set": update})
+
+    if req.action == "ban_user":
+        await db.users.update_one(
+            {"id": report["reported_id"]},
+            {"$set": {
+                "is_banned": True,
+                "banned_reason": req.admin_note or f"Report: {report['reason']}",
+                "banned_at": datetime.now(timezone.utc),
+            }}
+        )
+        # Resolve ALL other pending reports against this user too
+        await db.reports.update_many(
+            {"reported_id": report["reported_id"], "status": "pending"},
+            {"$set": {
+                "status": "resolved",
+                "admin_note": "Auto-resolved: user banned",
+                "resolved_by": admin["id"],
+                "resolved_at": datetime.now(timezone.utc),
+            }}
+        )
+        logger.info(f"Admin {admin['id']} banned user {report['reported_id']}")
+
+    return {"status": "resolved", "action": req.action}
+
+@api_router.post("/admin/users/{user_id}/unban")
+async def unban_user(user_id: str, admin: Dict = Depends(get_current_admin)):
+    """Reverse a ban."""
+    result = await db.users.update_one(
+        {"id": user_id},
+        {"$set": {"is_banned": False, "banned_reason": None, "banned_at": None}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    logger.info(f"Admin {admin['id']} unbanned user {user_id}")
+    return {"status": "unbanned"}
 
 @api_router.get("/member-types")
 async def get_member_types():

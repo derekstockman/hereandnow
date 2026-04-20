@@ -2004,6 +2004,236 @@ const BlockedUsersScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
+// ==================== ADMIN MODERATION DASHBOARD ====================
+const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { token } = useAuth();
+  const [stats, setStats] = useState<any>(null);
+  const [reports, setReports] = useState<any[]>([]);
+  const [filter, setFilter] = useState<'pending' | 'resolved' | 'all'>('pending');
+  const [loading, setLoading] = useState(true);
+  const [actioningId, setActioningId] = useState<string | null>(null);
+
+  useEffect(() => { load(); }, [filter]);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [s, r] = await Promise.all([
+        api.request('/admin/reports/stats', {}, token),
+        api.request(filter === 'all' ? '/admin/reports' : `/admin/reports?status=${filter}`, {}, token),
+      ]);
+      setStats(s);
+      setReports(Array.isArray(r) ? r : []);
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Failed to load reports');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAction = (report: any, action: 'dismiss' | 'ban_user') => {
+    const title = action === 'ban_user' ? 'Ban this user?' : 'Dismiss this report?';
+    const msg = action === 'ban_user'
+      ? `${report.reported?.first_name || 'User'} will be banned and all their pending reports will be resolved. This cannot be undone from here.`
+      : `Mark this report as resolved without taking action.`;
+    Alert.alert(title, msg, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: action === 'ban_user' ? 'Ban User' : 'Dismiss',
+        style: action === 'ban_user' ? 'destructive' : 'default',
+        onPress: async () => {
+          setActioningId(report.id);
+          try {
+            await api.request(`/admin/reports/${report.id}/resolve`, {
+              method: 'POST',
+              body: JSON.stringify({
+                action,
+                admin_note: action === 'ban_user'
+                  ? `Banned: ${report.reason}`
+                  : 'Reviewed - no action',
+              }),
+            }, token);
+            await load();
+          } catch (e: any) {
+            Alert.alert('Error', e.message || 'Action failed');
+          } finally {
+            setActioningId(null);
+          }
+        },
+      },
+    ]);
+  };
+
+  const renderFilterChip = (key: 'pending' | 'resolved' | 'all', label: string, count?: number) => (
+    <TouchableOpacity
+      testID={`admin-filter-${key}`}
+      onPress={() => setFilter(key)}
+      style={{
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 20,
+        backgroundColor: filter === key ? COLORS.brand.primary : COLORS.background.secondary,
+        borderWidth: 1,
+        borderColor: filter === key ? COLORS.brand.primary : COLORS.borders.default,
+        marginRight: 8,
+      }}>
+      <Text style={{
+        color: filter === key ? COLORS.background.primary : COLORS.text.primary,
+        fontWeight: '600',
+        fontSize: 13,
+      }}>
+        {label}{typeof count === 'number' ? ` (${count})` : ''}
+      </Text>
+    </TouchableOpacity>
+  );
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-admin-btn" onPress={onClose}>
+          <Ionicons name="arrow-back" size={26} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Moderation</Text>
+        <TouchableOpacity testID="refresh-admin-btn" onPress={load}>
+          <Ionicons name="refresh" size={22} color={COLORS.text.primary} />
+        </TouchableOpacity>
+      </View>
+
+      {/* Stats cards */}
+      {stats && (
+        <View style={styles.adminStatsRow}>
+          <View style={styles.adminStatCard}>
+            <Text style={[styles.adminStatVal, { color: COLORS.status.warning }]}>{stats.pending}</Text>
+            <Text style={styles.adminStatLabel}>PENDING</Text>
+          </View>
+          <View style={styles.adminStatCard}>
+            <Text style={[styles.adminStatVal, { color: COLORS.status.error }]}>{stats.banned_users}</Text>
+            <Text style={styles.adminStatLabel}>BANNED</Text>
+          </View>
+          <View style={styles.adminStatCard}>
+            <Text style={styles.adminStatVal}>{stats.total_users}</Text>
+            <Text style={styles.adminStatLabel}>USERS</Text>
+          </View>
+        </View>
+      )}
+
+      {/* Filter chips */}
+      <View style={{ flexDirection: 'row', paddingHorizontal: 12, paddingBottom: 8 }}>
+        {renderFilterChip('pending', 'Pending', stats?.pending)}
+        {renderFilterChip('resolved', 'Resolved', stats?.resolved)}
+        {renderFilterChip('all', 'All')}
+      </View>
+
+      {loading ? (
+        <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 40 }} />
+      ) : reports.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="shield-checkmark" size={64} color={COLORS.text.muted} />
+          <Text style={styles.emptyTitle}>
+            {filter === 'pending' ? 'No pending reports' : 'No reports'}
+          </Text>
+          <Text style={styles.sectionHint}>
+            {filter === 'pending' ? 'All caught up. Nice work!' : 'Nothing to show here yet.'}
+          </Text>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 12 }}>
+          {reports.map((r, i) => (
+            <View key={r.id} style={styles.reportCard} testID={`report-card-${i}`}>
+              <View style={styles.reportTop}>
+                <View style={styles.reportReasonBadge}>
+                  <Ionicons name="flag" size={13} color={COLORS.status.warning} />
+                  <Text style={styles.reportReasonText}>{(r.reason || 'other').toUpperCase()}</Text>
+                </View>
+                {r.total_reports_against > 1 && (
+                  <View style={styles.repeatBadge}>
+                    <Text style={styles.repeatBadgeText}>{r.total_reports_against}x REPORTED</Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Reported user */}
+              <View style={styles.reportUserRow}>
+                {r.reported?.primary_photo ? (
+                  <Image source={{ uri: r.reported.primary_photo }} style={styles.reportUserAvatar} />
+                ) : (
+                  <View style={[styles.reportUserAvatar, styles.placeholderImage]}>
+                    <Ionicons name="person" size={20} color={COLORS.text.muted} />
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.reportUserLabel}>Reported</Text>
+                  <Text style={styles.reportUserName}>
+                    {r.reported?.first_name || 'Unknown'}
+                    {r.reported?.is_banned && <Text style={{ color: COLORS.status.error }}>  • BANNED</Text>}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Description */}
+              {r.description ? (
+                <View style={styles.reportDescBox}>
+                  <Text style={styles.reportDescText}>&ldquo;{r.description}&rdquo;</Text>
+                </View>
+              ) : null}
+
+              {/* Meta */}
+              <View style={styles.reportMetaRow}>
+                <Ionicons name="person-outline" size={12} color={COLORS.text.muted} />
+                <Text style={styles.reportMetaText}>
+                  by {r.reporter?.first_name || 'Anonymous'} • {r.created_at ? new Date(r.created_at).toLocaleDateString() : 'Unknown date'}
+                </Text>
+              </View>
+
+              {/* Resolved note */}
+              {r.status === 'resolved' && r.admin_note ? (
+                <View style={styles.adminNoteBox}>
+                  <Text style={styles.adminNoteLabel}>Admin Note</Text>
+                  <Text style={styles.adminNoteText}>{r.admin_note}</Text>
+                </View>
+              ) : null}
+
+              {/* Actions */}
+              {r.status === 'pending' && (
+                <View style={styles.reportActions}>
+                  <TouchableOpacity
+                    testID={`dismiss-report-${i}`}
+                    style={[styles.reportActionBtn, styles.reportDismissBtn]}
+                    onPress={() => handleAction(r, 'dismiss')}
+                    disabled={actioningId === r.id}>
+                    {actioningId === r.id ? (
+                      <ActivityIndicator color={COLORS.text.primary} size="small" />
+                    ) : (
+                      <>
+                        <Ionicons name="checkmark" size={16} color={COLORS.text.primary} />
+                        <Text style={styles.reportActionText}>Dismiss</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID={`ban-user-${i}`}
+                    style={[styles.reportActionBtn, styles.reportBanBtn]}
+                    onPress={() => handleAction(r, 'ban_user')}
+                    disabled={actioningId === r.id}>
+                    {actioningId === r.id ? (
+                      <ActivityIndicator color={COLORS.text.primary} size="small" />
+                    ) : (
+                      <>
+                        <Ionicons name="ban" size={16} color={COLORS.text.primary} />
+                        <Text style={styles.reportActionText}>Ban User</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          ))}
+        </ScrollView>
+      )}
+    </SafeAreaView>
+  );
+};
+
 // ==================== MAIN APP ====================
 const MainApp: React.FC = () => {
   const { user, token, logout } = useAuth();
@@ -2020,6 +2250,7 @@ const MainApp: React.FC = () => {
   const [showCheckin, setShowCheckin] = useState(false);
   const [showGames, setShowGames] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   const [activeChat, setActiveChat] = useState<any>(null);
   const [activeMatchDetail, setActiveMatchDetail] = useState<any>(null);
 
@@ -2283,6 +2514,14 @@ const MainApp: React.FC = () => {
         <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
       </TouchableOpacity>
 
+      {user?.is_admin && (
+        <TouchableOpacity testID="admin-dashboard-btn" style={[styles.menuItem, { borderColor: COLORS.brand.primary, borderWidth: 1 }]} onPress={() => setShowAdmin(true)}>
+          <Ionicons name="shield-checkmark" size={24} color={COLORS.brand.primary} />
+          <Text style={[styles.menuItemText, { color: COLORS.brand.primary, fontWeight: '600' }]}>Moderation Dashboard</Text>
+          <Ionicons name="chevron-forward" size={20} color={COLORS.brand.primary} />
+        </TouchableOpacity>
+      )}
+
       <TouchableOpacity testID="logout-btn" style={[styles.menuItem, { marginTop: 24 }]} onPress={logout}>
         <Ionicons name="log-out-outline" size={24} color={COLORS.status.error} />
         <Text style={[styles.menuItemText, { color: COLORS.status.error }]}>Log Out</Text>
@@ -2340,6 +2579,9 @@ const MainApp: React.FC = () => {
       </Modal>
       <Modal visible={showBlocked} animationType="slide" presentationStyle="fullScreen">
         <BlockedUsersScreen onClose={() => setShowBlocked(false)} />
+      </Modal>
+      <Modal visible={showAdmin} animationType="slide" presentationStyle="fullScreen">
+        <AdminDashboardScreen onClose={() => setShowAdmin(false)} />
       </Modal>
       <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
         {activeChat && <ChatScreen match={activeChat} onClose={() => setActiveChat(null)} />}
@@ -2635,4 +2877,45 @@ const styles = StyleSheet.create({
   blockedName: { flex: 1, color: COLORS.text.primary, fontSize: 16, fontWeight: '500' },
   unblockBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 16, borderWidth: 1, borderColor: COLORS.brand.primary },
   unblockBtnText: { color: COLORS.brand.primary, fontSize: 13, fontWeight: '600' },
+
+  // Admin Moderation Dashboard
+  adminStatsRow: { flexDirection: 'row', padding: 12, gap: 8 },
+  adminStatCard: { flex: 1, backgroundColor: COLORS.background.secondary, padding: 12, borderRadius: 12, alignItems: 'center', borderWidth: 1, borderColor: COLORS.borders.default },
+  adminStatVal: { color: COLORS.brand.primary, fontSize: 22, fontWeight: '800' },
+  adminStatLabel: { color: COLORS.text.secondary, fontSize: 11, marginTop: 2, letterSpacing: 0.5 },
+  reportCard: { backgroundColor: COLORS.background.secondary, borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: COLORS.borders.default },
+  reportTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  reportReasonBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(245,158,11,0.15)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
+  reportReasonText: { color: COLORS.status.warning, fontSize: 12, fontWeight: '600' },
+  repeatBadge: { backgroundColor: 'rgba(239,68,68,0.2)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  repeatBadgeText: { color: COLORS.status.error, fontSize: 11, fontWeight: '700' },
+  reportUserRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8, padding: 8, backgroundColor: 'rgba(239,68,68,0.08)', borderRadius: 10 },
+  reportUserAvatar: { width: 40, height: 40, borderRadius: 20 },
+  reportUserLabel: { color: COLORS.text.muted, fontSize: 10, letterSpacing: 0.5, textTransform: 'uppercase' },
+  reportUserName: { color: COLORS.text.primary, fontSize: 14, fontWeight: '600' },
+  reportMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  reportMetaText: { color: COLORS.text.muted, fontSize: 12, flex: 1 },
+  reportDescBox: { marginTop: 8, padding: 10, backgroundColor: COLORS.background.tertiary, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: COLORS.brand.primary },
+  reportDescText: { color: COLORS.text.primary, fontSize: 13, fontStyle: 'italic' },
+  reportActions: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  reportActionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: 10 },
+  reportDismissBtn: { backgroundColor: 'rgba(255,255,255,0.1)', borderWidth: 1, borderColor: COLORS.borders.default },
+  reportBanBtn: { backgroundColor: COLORS.status.error },
+  reportActionText: { color: COLORS.text.primary, fontWeight: '600', fontSize: 13 },
+  adminNoteBox: { marginTop: 8, padding: 10, backgroundColor: COLORS.background.tertiary, borderRadius: 8 },
+  adminNoteLabel: { color: COLORS.text.muted, fontSize: 10, letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 3 },
+  adminNoteText: { color: COLORS.text.primary, fontSize: 13 },
+  spareStyle1: { backgroundColor: COLORS.background.tertiary },
+
+  // Trivia Games
+  gameCard: { backgroundColor: COLORS.background.secondary, borderRadius: 20, padding: 32, alignItems: 'center', marginBottom: 16, borderWidth: 1, borderColor: COLORS.borders.default },
+  gameCardTitle: { color: COLORS.text.primary, fontSize: 22, fontWeight: '700', marginTop: 12 },
+  gameCardSub: { color: COLORS.text.secondary, fontSize: 13, marginTop: 4 },
+  triviaCategory: { color: COLORS.brand.primary, fontSize: 12, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 12 },
+  triviaQuestion: { color: COLORS.text.primary, fontSize: 20, lineHeight: 28 },
+  answerBox: { backgroundColor: 'rgba(212,175,55,0.1)', borderRadius: 12, padding: 16, marginTop: 20, marginBottom: 20, borderWidth: 1, borderColor: COLORS.brand.primary },
+  answerLabel: { color: COLORS.text.secondary, fontSize: 12, marginBottom: 4 },
+  answerText: { color: COLORS.brand.primary, fontSize: 18, fontWeight: '600' },
+  scoreTitle: { color: COLORS.brand.primary, fontSize: 48, fontWeight: '800', marginTop: 16 },
+  scoreSub: { color: COLORS.text.secondary, fontSize: 16, marginTop: 8, marginBottom: 32 },
 });
