@@ -312,6 +312,29 @@ class GameScore(BaseModel):
     questions_answered: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+class BlockRequest(BaseModel):
+    user_id: str
+
+class ReportRequest(BaseModel):
+    user_id: str
+    reason: str  # inappropriate_photos | harassment | spam | fake_profile | underage | other
+    description: Optional[str] = None
+
+class Block(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    blocker_id: str
+    blocked_id: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class Report(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    reporter_id: str
+    reported_id: str
+    reason: str
+    description: Optional[str] = None
+    status: str = "pending"  # pending | reviewed | resolved
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
 # ==================== HELPER FUNCTIONS ====================
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
@@ -705,6 +728,16 @@ async def discover_users(
     ).to_list(10000)
     swiped_ids = [s["target_user_id"] for s in swiped]
     swiped_ids.append(current_user["id"])  # Exclude self
+
+    # Exclude users I blocked AND users who blocked me
+    blocks_i_made = await db.blocks.find(
+        {"blocker_id": current_user["id"]}, {"blocked_id": 1, "_id": 0}
+    ).to_list(1000)
+    blocks_against_me = await db.blocks.find(
+        {"blocked_id": current_user["id"]}, {"blocker_id": 1, "_id": 0}
+    ).to_list(1000)
+    blocked_ids = [b["blocked_id"] for b in blocks_i_made] + [b["blocker_id"] for b in blocks_against_me]
+    swiped_ids = list(set(swiped_ids + blocked_ids))
     
     # Build query - age is optional, so use $or to include users without age
     query = {
@@ -1544,6 +1577,81 @@ async def verify_meta_account(
 async def get_conversation_starters():
     """Get list of conversation starter questions"""
     return {"questions": CONVERSATION_STARTERS}
+
+# ==================== BLOCK & REPORT ENDPOINTS ====================
+@api_router.post("/block")
+async def block_user(req: BlockRequest, current_user: Dict = Depends(get_current_user)):
+    """Block a user. Also deletes any existing match and swipes between the two."""
+    if req.user_id == current_user["id"]:
+        raise HTTPException(status_code=400, detail="Cannot block yourself")
+    
+    existing = await db.blocks.find_one(
+        {"blocker_id": current_user["id"], "blocked_id": req.user_id}, {"_id": 0}
+    )
+    if existing:
+        return {"status": "already_blocked"}
+    
+    block = Block(blocker_id=current_user["id"], blocked_id=req.user_id)
+    await db.blocks.insert_one(block.model_dump())
+    
+    # Remove any matches between them (both directions)
+    await db.matches.delete_many({
+        "$or": [
+            {"user_id": current_user["id"], "target_user_id": req.user_id},
+            {"user_id": req.user_id, "target_user_id": current_user["id"]},
+        ]
+    })
+    
+    logger.info(f"User {current_user['id']} blocked {req.user_id}")
+    return {"status": "blocked"}
+
+@api_router.post("/unblock")
+async def unblock_user(req: BlockRequest, current_user: Dict = Depends(get_current_user)):
+    """Unblock a previously blocked user."""
+    result = await db.blocks.delete_one(
+        {"blocker_id": current_user["id"], "blocked_id": req.user_id}
+    )
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Block not found")
+    return {"status": "unblocked"}
+
+@api_router.get("/blocked")
+async def list_blocked_users(current_user: Dict = Depends(get_current_user)):
+    """List all users blocked by current user (for Settings screen)."""
+    blocks = await db.blocks.find({"blocker_id": current_user["id"]}, {"_id": 0}).to_list(1000)
+    result = []
+    for b in blocks:
+        user = await db.users.find_one(
+            {"id": b["blocked_id"]},
+            {"_id": 0, "id": 1, "first_name": 1, "primary_photo": 1}
+        )
+        if user:
+            result.append({
+                "block_id": b["id"],
+                "user": user,
+                "blocked_at": b["created_at"],
+            })
+    return result
+
+@api_router.post("/report")
+async def report_user(req: ReportRequest, current_user: Dict = Depends(get_current_user)):
+    """Report a user profile. Does NOT auto-block (user can choose both separately)."""
+    if req.user_id == current_user["id"]:
+        raise HTTPException(status_code=400, detail="Cannot report yourself")
+    
+    valid_reasons = ["inappropriate_photos", "harassment", "spam", "fake_profile", "underage", "other"]
+    if req.reason not in valid_reasons:
+        raise HTTPException(status_code=400, detail=f"Invalid reason. Must be one of: {valid_reasons}")
+    
+    report = Report(
+        reporter_id=current_user["id"],
+        reported_id=req.user_id,
+        reason=req.reason,
+        description=req.description,
+    )
+    await db.reports.insert_one(report.model_dump())
+    logger.info(f"User {current_user['id']} reported {req.user_id} for {req.reason}")
+    return {"status": "reported", "report_id": report.id}
 
 @api_router.get("/member-types")
 async def get_member_types():

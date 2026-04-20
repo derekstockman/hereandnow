@@ -1155,6 +1155,70 @@ const MatchDetailScreen: React.FC<{
     }
   };
 
+  const [showMenu, setShowMenu] = useState(false);
+  const [reportReason, setReportReason] = useState<string | null>(null);
+  const [reportDesc, setReportDesc] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+
+  const REPORT_REASONS = [
+    { id: 'inappropriate_photos', label: 'Inappropriate photos' },
+    { id: 'harassment', label: 'Harassment or bullying' },
+    { id: 'spam', label: 'Spam or scam' },
+    { id: 'fake_profile', label: 'Fake profile' },
+    { id: 'underage', label: 'Underage user' },
+    { id: 'other', label: 'Other' },
+  ];
+
+  const handleBlock = () => {
+    setShowMenu(false);
+    Alert.alert(
+      'Block this user?',
+      `You won't see ${fullProfile?.first_name || 'this person'} again and they won't see you. Any existing match will be removed.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Block',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await api.request('/block', {
+                method: 'POST',
+                body: JSON.stringify({ user_id: match.user.id }),
+              }, token);
+              Alert.alert('Blocked', 'User has been blocked.');
+              onUpgraded();  // refresh matches list (will no longer include this match)
+              onClose();
+            } catch (e: any) { Alert.alert('Error', e.message); }
+          },
+        },
+      ]
+    );
+  };
+
+  const submitReport = async () => {
+    if (!reportReason) return;
+    setReportSubmitting(true);
+    try {
+      await api.request('/report', {
+        method: 'POST',
+        body: JSON.stringify({
+          user_id: match.user.id,
+          reason: reportReason,
+          description: reportDesc || undefined,
+        }),
+      }, token);
+      Alert.alert(
+        'Report submitted',
+        'Thank you. Our team will review this profile within 24 hours.',
+        [{ text: 'OK', onPress: () => { setReportReason(null); setReportDesc(''); } }]
+      );
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setReportSubmitting(false);
+    }
+  };
+
   if (loading || !fullProfile) {
     return (
       <SafeAreaView style={[styles.container, styles.centerContent]}>
@@ -1186,8 +1250,80 @@ const MatchDetailScreen: React.FC<{
           <Ionicons name="arrow-back" size={26} color={COLORS.text.primary} />
         </TouchableOpacity>
         <Text style={styles.modalTitle}>{fullProfile.first_name}{fullProfile.age ? `, ${fullProfile.age}` : ''}</Text>
-        <View style={{ width: 26 }} />
+        <TouchableOpacity testID="match-menu-btn" onPress={() => setShowMenu(!showMenu)}>
+          <Ionicons name="ellipsis-vertical" size={24} color={COLORS.text.primary} />
+        </TouchableOpacity>
       </View>
+
+      {showMenu && (
+        <>
+          <TouchableOpacity style={styles.menuBackdrop} onPress={() => setShowMenu(false)} />
+          <View style={styles.menuDropdown}>
+            <TouchableOpacity
+              testID="menu-report-btn"
+              style={styles.menuRow}
+              onPress={() => { setShowMenu(false); setReportReason(''); }}>
+              <Ionicons name="flag-outline" size={18} color={COLORS.status.warning} />
+              <Text style={[styles.menuRowText, { color: COLORS.status.warning }]}>Report Profile</Text>
+            </TouchableOpacity>
+            <View style={styles.menuDivider} />
+            <TouchableOpacity testID="menu-block-btn" style={styles.menuRow} onPress={handleBlock}>
+              <Ionicons name="ban-outline" size={18} color={COLORS.status.error} />
+              <Text style={[styles.menuRowText, { color: COLORS.status.error }]}>Block User</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
+
+      {/* Report Modal */}
+      <Modal visible={reportReason !== null} animationType="slide" transparent={true} onRequestClose={() => setReportReason(null)}>
+        <View style={styles.reportOverlay}>
+          <View style={styles.reportSheet}>
+            <View style={styles.reportHeader}>
+              <TouchableOpacity testID="close-report-btn" onPress={() => setReportReason(null)}>
+                <Ionicons name="close" size={26} color={COLORS.text.primary} />
+              </TouchableOpacity>
+              <Text style={styles.modalTitle}>Report {fullProfile.first_name}</Text>
+              <View style={{ width: 26 }} />
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 20 }}>
+              <Text style={styles.sectionHint}>Your report is anonymous. We review every submission within 24 hours.</Text>
+              <Text style={styles.sectionHeader}>Reason</Text>
+              {REPORT_REASONS.map(r => (
+                <TouchableOpacity
+                  key={r.id}
+                  testID={`report-reason-${r.id}`}
+                  style={[styles.optionRow, reportReason === r.id && styles.optionRowActive]}
+                  onPress={() => setReportReason(r.id)}>
+                  <Text style={[styles.optionText, reportReason === r.id && styles.optionTextActive]}>{r.label}</Text>
+                  {reportReason === r.id && <Ionicons name="checkmark-circle" size={22} color={COLORS.brand.primary} />}
+                </TouchableOpacity>
+              ))}
+              <Text style={styles.sectionHeader}>Additional details (optional)</Text>
+              <TextInput
+                testID="report-description-input"
+                style={[styles.input, { height: 100, textAlignVertical: 'top' }]}
+                placeholder="Tell us more..."
+                placeholderTextColor={COLORS.text.muted}
+                value={reportDesc}
+                onChangeText={setReportDesc}
+                multiline
+              />
+              <TouchableOpacity
+                testID="submit-report-btn"
+                style={[styles.primaryButton, (!reportReason || reportSubmitting) && styles.disabledButton, { marginTop: 20 }]}
+                onPress={submitReport}
+                disabled={!reportReason || reportSubmitting}>
+                {reportSubmitting ? (
+                  <ActivityIndicator color={COLORS.text.inverse} />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Submit Report</Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         {/* Photo carousel */}
@@ -1786,6 +1922,88 @@ const TriviaGamesScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
+// ==================== BLOCKED USERS SCREEN ====================
+const BlockedUsersScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { token } = useAuth();
+  const [blocked, setBlocked] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => { load(); }, []);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api.request('/blocked', {}, token);
+      setBlocked(Array.isArray(data) ? data : []);
+    } catch (e) { console.log(e); }
+    finally { setLoading(false); }
+  };
+
+  const handleUnblock = (b: any) => {
+    Alert.alert(
+      'Unblock user?',
+      `${b.user.first_name} will be able to see your profile again.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unblock',
+          onPress: async () => {
+            try {
+              await api.request('/unblock', {
+                method: 'POST',
+                body: JSON.stringify({ user_id: b.user.id }),
+              }, token);
+              await load();
+            } catch (e: any) { Alert.alert('Error', e.message); }
+          },
+        },
+      ]
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-blocked-btn" onPress={onClose}>
+          <Ionicons name="arrow-back" size={26} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>Blocked Users</Text>
+        <View style={{ width: 26 }} />
+      </View>
+      {loading ? (
+        <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 40 }} />
+      ) : blocked.length === 0 ? (
+        <View style={styles.emptyState}>
+          <Ionicons name="shield-checkmark" size={64} color={COLORS.text.muted} />
+          <Text style={styles.emptyTitle}>No blocked users</Text>
+          <Text style={styles.sectionHint}>Users you block will appear here.</Text>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={{ padding: 16 }}>
+          {blocked.map((b, i) => (
+            <View key={b.block_id} style={styles.blockedRow} testID={`blocked-item-${i}`}>
+              {b.user.primary_photo ? (
+                <Image source={{ uri: b.user.primary_photo }} style={styles.blockedAvatar} />
+              ) : (
+                <View style={[styles.blockedAvatar, styles.placeholderImage]}>
+                  <Ionicons name="person" size={24} color={COLORS.text.muted} />
+                </View>
+              )}
+              <Text style={styles.blockedName}>{b.user.first_name}</Text>
+              <TouchableOpacity
+                testID={`unblock-btn-${i}`}
+                style={styles.unblockBtn}
+                onPress={() => handleUnblock(b)}>
+                <Text style={styles.unblockBtnText}>Unblock</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </ScrollView>
+      )}
+    </SafeAreaView>
+  );
+};
+
 // ==================== MAIN APP ====================
 const MainApp: React.FC = () => {
   const { user, token, logout } = useAuth();
@@ -1801,6 +2019,7 @@ const MainApp: React.FC = () => {
   const [showVerify, setShowVerify] = useState(false);
   const [showCheckin, setShowCheckin] = useState(false);
   const [showGames, setShowGames] = useState(false);
+  const [showBlocked, setShowBlocked] = useState(false);
   const [activeChat, setActiveChat] = useState<any>(null);
   const [activeMatchDetail, setActiveMatchDetail] = useState<any>(null);
 
@@ -2058,6 +2277,12 @@ const MainApp: React.FC = () => {
         <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
       </TouchableOpacity>
 
+      <TouchableOpacity testID="blocked-users-btn" style={styles.menuItem} onPress={() => setShowBlocked(true)}>
+        <Ionicons name="shield-outline" size={24} color={COLORS.text.primary} />
+        <Text style={styles.menuItemText}>Blocked Users</Text>
+        <Ionicons name="chevron-forward" size={20} color={COLORS.text.muted} />
+      </TouchableOpacity>
+
       <TouchableOpacity testID="logout-btn" style={[styles.menuItem, { marginTop: 24 }]} onPress={logout}>
         <Ionicons name="log-out-outline" size={24} color={COLORS.status.error} />
         <Text style={[styles.menuItemText, { color: COLORS.status.error }]}>Log Out</Text>
@@ -2112,6 +2337,9 @@ const MainApp: React.FC = () => {
       </Modal>
       <Modal visible={showGames} animationType="slide" presentationStyle="fullScreen">
         <TriviaGamesScreen onClose={() => setShowGames(false)} />
+      </Modal>
+      <Modal visible={showBlocked} animationType="slide" presentationStyle="fullScreen">
+        <BlockedUsersScreen onClose={() => setShowBlocked(false)} />
       </Modal>
       <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
         {activeChat && <ChatScreen match={activeChat} onClose={() => setActiveChat(null)} />}
@@ -2392,4 +2620,19 @@ const styles = StyleSheet.create({
   spicyButtonText: { color: COLORS.text.primary, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
   pendingBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, backgroundColor: 'rgba(212,175,55,0.1)', borderRadius: 12, borderWidth: 1, borderColor: COLORS.brand.primary },
   pendingText: { flex: 1, color: COLORS.text.primary, fontSize: 13 },
+
+  // Block/Report
+  menuBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 5 },
+  menuDropdown: { position: 'absolute', top: 56, right: 12, backgroundColor: COLORS.background.secondary, borderRadius: 12, borderWidth: 1, borderColor: COLORS.borders.default, minWidth: 180, zIndex: 10, ...shadow('#000', 0.4) },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 14 },
+  menuRowText: { fontSize: 14, fontWeight: '500' },
+  menuDivider: { height: 1, backgroundColor: COLORS.borders.default },
+  reportOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
+  reportSheet: { backgroundColor: COLORS.background.primary, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%' },
+  reportHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  blockedRow: { flexDirection: 'row', alignItems: 'center', padding: 12, backgroundColor: COLORS.background.secondary, borderRadius: 12, marginBottom: 8, gap: 12 },
+  blockedAvatar: { width: 48, height: 48, borderRadius: 24 },
+  blockedName: { flex: 1, color: COLORS.text.primary, fontSize: 16, fontWeight: '500' },
+  unblockBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 16, borderWidth: 1, borderColor: COLORS.brand.primary },
+  unblockBtnText: { color: COLORS.brand.primary, fontSize: 13, fontWeight: '600' },
 });

@@ -171,7 +171,8 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - ✅ **Push notifications via expo-notifications + Expo Push Service** — fires on new messages & matches when recipient is OFFLINE (no active WebSocket). Tap handler navigates to match/chat.
 - ✅ **Match Detail screen with Tier upgrade UI** — photo carousel, tier progression indicator, context-aware CTAs (Approve → Spicy / Waiting for them / Open Chat)
 - ✅ **Multi-photo uploader** for Tier 2 `additional_photos` in Profile Editor (add/remove/reorder, max 3, base64 encoded)
-- ⏳ "Block user" and "report profile" safety features
+- ✅ **Safety features: Block User & Report Profile** (App Store compliant) — kebab menu in Match Detail, 6 report reasons, blocked users list with unblock, block filters out users from discover bidirectionally and removes existing matches
+- ⏳ Message read receipts via WebSocket
 
 ## Bundle Identifiers
 - iOS Bundle ID: `com.hereandnowapp.hereandnow`
