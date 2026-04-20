@@ -889,6 +889,10 @@ async def get_matches(
             
             result.append({
                 "match_id": match["id"],
+                "user_id": match["user_id"],
+                "target_user_id": match["target_user_id"],
+                "user_approved": match.get("user_approved", False),
+                "target_approved": match.get("target_approved", False),
                 "tier": tier_value,
                 "user": user_data,
                 "created_at": match["created_at"]

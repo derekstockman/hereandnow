@@ -1026,6 +1026,284 @@ const VenueCheckInScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
+// ==================== MATCH DETAIL SCREEN ====================
+const MatchDetailScreen: React.FC<{
+  match: any;
+  onClose: () => void;
+  onUpgraded: () => void;
+  onOpenChat: (match: any) => void;
+}> = ({ match, onClose, onUpgraded, onOpenChat }) => {
+  const { token, user } = useAuth();
+  const [fullProfile, setFullProfile] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [upgrading, setUpgrading] = useState(false);
+  const [photoIdx, setPhotoIdx] = useState(0);
+  const [liveMatch, setLiveMatch] = useState(match);
+
+  useEffect(() => { load(); }, []);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const profile = await api.request(`/users/${match.user.id}`, {}, token);
+      setFullProfile(profile);
+      // Refresh match to get latest approval flags
+      const all = await api.request('/matches', {}, token);
+      const fresh = all.find((m: any) => m.match_id === match.match_id);
+      if (fresh) setLiveMatch(fresh);
+    } catch (e: any) {
+      console.log('load err', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpgrade = async () => {
+    setUpgrading(true);
+    try {
+      const r = await api.request(`/matches/${match.match_id}/upgrade`, { method: 'POST' }, token);
+      if (r.both_approved) {
+        Alert.alert('🔥 Getting Spicy!', `You and ${match.user.first_name} are now in the Spicy tier. Messaging unlocked!`);
+        onUpgraded();
+        // Re-fetch to transition to spicy view
+        await load();
+      } else {
+        Alert.alert('Approved ✓', `Waiting for ${match.user.first_name} to approve too. You'll be notified when they do.`);
+        await load();
+      }
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setUpgrading(false);
+    }
+  };
+
+  if (loading || !fullProfile) {
+    return (
+      <SafeAreaView style={[styles.container, styles.centerContent]}>
+        <ActivityIndicator size="large" color={COLORS.brand.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  // Determine which photos to show (primary + additional_photos from Tier 2+)
+  const photos: string[] = [];
+  if (fullProfile.primary_photo) photos.push(fullProfile.primary_photo);
+  if (Array.isArray(fullProfile.additional_photos)) {
+    for (const p of fullProfile.additional_photos) if (p) photos.push(p);
+  }
+  if (photos.length === 0) photos.push('');
+
+  const tier = liveMatch.tier;
+  const tierIndex = tier === 'spicy' ? 2 : tier === 'possible' ? 1 : 0;
+
+  // Did THIS user already approve the upgrade?
+  const isUser = liveMatch.user_id === user?.id;
+  const iApproved = isUser ? liveMatch.user_approved : liveMatch.target_approved;
+  const theyApproved = isUser ? liveMatch.target_approved : liveMatch.user_approved;
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.modalHeader}>
+        <TouchableOpacity testID="close-match-detail-btn" onPress={onClose}>
+          <Ionicons name="arrow-back" size={26} color={COLORS.text.primary} />
+        </TouchableOpacity>
+        <Text style={styles.modalTitle}>{fullProfile.first_name}{fullProfile.age ? `, ${fullProfile.age}` : ''}</Text>
+        <View style={{ width: 26 }} />
+      </View>
+
+      <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+        {/* Photo carousel */}
+        <View style={styles.detailPhotoContainer}>
+          {photos[photoIdx] ? (
+            <Image source={{ uri: photos[photoIdx] }} style={styles.detailPhoto} />
+          ) : (
+            <View style={[styles.detailPhoto, styles.placeholderImage]}>
+              <Ionicons name="person" size={100} color={COLORS.text.muted} />
+            </View>
+          )}
+          {photos.length > 1 && (
+            <View style={styles.photoIndicators}>
+              {photos.map((_, i) => (
+                <View key={i} style={[styles.photoDot, i === photoIdx && styles.photoDotActive]} />
+              ))}
+            </View>
+          )}
+          {photos.length > 1 && (
+            <>
+              <TouchableOpacity
+                testID="photo-prev-btn"
+                style={[styles.photoNav, { left: 0 }]}
+                onPress={() => setPhotoIdx((photoIdx - 1 + photos.length) % photos.length)}>
+                <Ionicons name="chevron-back" size={32} color="rgba(255,255,255,0.8)" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="photo-next-btn"
+                style={[styles.photoNav, { right: 0 }]}
+                onPress={() => setPhotoIdx((photoIdx + 1) % photos.length)}>
+                <Ionicons name="chevron-forward" size={32} color="rgba(255,255,255,0.8)" />
+              </TouchableOpacity>
+            </>
+          )}
+          {fullProfile.verification_status === 'verified' && (
+            <View style={[styles.badge, styles.detailBadge]}>
+              <Ionicons name="checkmark-circle" size={14} color={COLORS.status.success} />
+              <Text style={styles.badgeText}>Verified</Text>
+            </View>
+          )}
+          {fullProfile.verification_status === 'meta_verified' && (
+            <View style={[styles.badge, styles.detailBadge, { backgroundColor: 'rgba(66,103,178,0.4)' }]}>
+              <Ionicons name="logo-facebook" size={14} color="#fff" />
+              <Text style={styles.badgeText}>Meta Verified</Text>
+            </View>
+          )}
+        </View>
+
+        {/* Tier progression indicator */}
+        <View style={styles.tierTrack}>
+          {['Matched', 'Possible', 'Getting Spicy'].map((label, i) => (
+            <View key={label} style={styles.tierStep}>
+              <View style={[styles.tierCircle, i <= tierIndex && styles.tierCircleActive]}>
+                {i < tierIndex ? (
+                  <Ionicons name="checkmark" size={16} color={COLORS.text.inverse} />
+                ) : i === tierIndex ? (
+                  <Ionicons name="flame" size={14} color={COLORS.text.inverse} />
+                ) : (
+                  <Text style={styles.tierStepNum}>{i + 1}</Text>
+                )}
+              </View>
+              <Text style={[styles.tierStepLabel, i === tierIndex && styles.tierStepLabelActive]}>
+                {label}
+              </Text>
+              {i < 2 && <View style={[styles.tierLine, i < tierIndex && styles.tierLineActive]} />}
+            </View>
+          ))}
+        </View>
+
+        {/* Profile fields based on tier */}
+        <View style={{ paddingHorizontal: 16 }}>
+          {fullProfile.caption_type && (
+            <Text style={styles.detailCaption}>"{fullProfile.caption_type}"</Text>
+          )}
+
+          {fullProfile.conversation_starter?.question && (
+            <View style={styles.conversationStarter}>
+              <Text style={styles.starterQuestion}>{fullProfile.conversation_starter.question}</Text>
+              {fullProfile.conversation_starter.answer && (
+                <Text style={styles.starterAnswer}>"{fullProfile.conversation_starter.answer}"</Text>
+              )}
+            </View>
+          )}
+
+          {/* Tier 2+ info */}
+          {tier !== 'initial' && (
+            <>
+              <Text style={styles.sectionHeader}>Essentials</Text>
+              {fullProfile.occupation && renderDetailRow('briefcase', 'Occupation', fullProfile.occupation)}
+              {fullProfile.company && renderDetailRow('business', 'Company', fullProfile.company)}
+              {fullProfile.education && renderDetailRow('school', 'Education', fullProfile.education)}
+              {fullProfile.height && renderDetailRow('resize', 'Height', fullProfile.height)}
+              {fullProfile.body_type && renderDetailRow('body', 'Body Type', fullProfile.body_type)}
+              {fullProfile.ethnicity && renderDetailRow('globe', 'Ethnicity', fullProfile.ethnicity)}
+              {fullProfile.religion && renderDetailRow('heart-circle', 'Religion', fullProfile.religion)}
+              {fullProfile.gender && renderDetailRow('person', 'Gender', fullProfile.gender)}
+              {fullProfile.looking_for && renderDetailRow('search', 'Looking For', fullProfile.looking_for)}
+            </>
+          )}
+
+          {/* Tier 3 (SPICY) — full profile */}
+          {tier === 'spicy' && (
+            <>
+              <Text style={styles.sectionHeader}>About</Text>
+              {fullProfile.bio && <Text style={styles.bioText}>{fullProfile.bio}</Text>}
+
+              <Text style={styles.sectionHeader}>Lifestyle</Text>
+              {fullProfile.drinking && renderDetailRow('wine', 'Drinking', fullProfile.drinking)}
+              {fullProfile.smoking && renderDetailRow('ban', 'Smoking', fullProfile.smoking)}
+              {fullProfile.kids && renderDetailRow('people', 'Kids', fullProfile.kids)}
+              {fullProfile.pets && renderDetailRow('paw', 'Pets', fullProfile.pets)}
+              {fullProfile.zodiac_sign && renderDetailRow('star', 'Zodiac', fullProfile.zodiac_sign)}
+              {fullProfile.relationship_goal && renderDetailRow('heart', 'Goal', fullProfile.relationship_goal)}
+              {fullProfile.fitness_level && renderDetailRow('barbell', 'Fitness', fullProfile.fitness_level)}
+              {fullProfile.walking_speed && renderDetailRow('walk', 'Walking Speed', `${fullProfile.walking_speed} mph`)}
+              {fullProfile.running_speed && renderDetailRow('speedometer', 'Running Speed', `${fullProfile.running_speed} mph`)}
+
+              <Text style={styles.sectionHeader}>Favorites</Text>
+              {fullProfile.favorite_music && renderDetailRow('musical-notes', 'Music', fullProfile.favorite_music)}
+              {fullProfile.favorite_movies && renderDetailRow('film', 'Movies', fullProfile.favorite_movies)}
+              {fullProfile.favorite_books && renderDetailRow('book', 'Books', fullProfile.favorite_books)}
+              {fullProfile.favorite_foods && renderDetailRow('restaurant', 'Foods', fullProfile.favorite_foods)}
+            </>
+          )}
+
+          {fullProfile.member_types && fullProfile.member_types.length > 0 && (
+            <>
+              <Text style={styles.sectionHeader}>Interests</Text>
+              <View style={styles.tagsGrid}>
+                {fullProfile.member_types.map((t: string) => (
+                  <View key={t} style={[styles.memberTag, styles.memberTagActive]}>
+                    <Text style={styles.memberTagTextActive}>{t.replace(/_/g, ' ')}</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
+        </View>
+      </ScrollView>
+
+      {/* Sticky CTA footer */}
+      <View style={styles.detailFooter}>
+        {tier === 'spicy' ? (
+          <TouchableOpacity
+            testID="open-chat-btn"
+            style={styles.primaryButton}
+            onPress={() => { onClose(); setTimeout(() => onOpenChat(liveMatch), 200); }}>
+            <Ionicons name="chatbubbles" size={20} color={COLORS.text.inverse} />
+            <Text style={[styles.primaryButtonText, { marginLeft: 8 }]}>Open Chat</Text>
+          </TouchableOpacity>
+        ) : tier === 'possible' && iApproved ? (
+          <View style={styles.pendingBanner}>
+            <ActivityIndicator color={COLORS.brand.primary} size="small" />
+            <Text style={styles.pendingText}>
+              Waiting for {fullProfile.first_name} to approve the upgrade to Spicy tier
+            </Text>
+          </View>
+        ) : tier === 'possible' ? (
+          <>
+            <Text style={styles.upgradeHint}>
+              {theyApproved
+                ? `🔥 ${fullProfile.first_name} wants to upgrade! Approve to unlock full profile & chat.`
+                : `Like what you see? Approve to unlock their full profile and messaging.`}
+            </Text>
+            <TouchableOpacity
+              testID="upgrade-spicy-btn"
+              style={[styles.spicyButton, upgrading && styles.disabledButton]}
+              onPress={handleUpgrade}
+              disabled={upgrading}>
+              {upgrading ? (
+                <ActivityIndicator color={COLORS.text.primary} />
+              ) : (
+                <>
+                  <Ionicons name="flame" size={20} color={COLORS.text.primary} />
+                  <Text style={styles.spicyButtonText}>Approve → Getting Spicy</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </>
+        ) : null}
+      </View>
+    </SafeAreaView>
+  );
+};
+
+const renderDetailRow = (icon: string, label: string, value: string) => (
+  <View style={styles.detailRow} key={label}>
+    <Ionicons name={icon as any} size={18} color={COLORS.brand.primary} />
+    <Text style={styles.detailLabel}>{label}</Text>
+    <Text style={styles.detailValue}>{value}</Text>
+  </View>
+);
+
 // ==================== CHAT SCREEN WITH KLIPY GIFS ====================
 const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onClose }) => {
   const { token, user } = useAuth();
@@ -1447,6 +1725,7 @@ const MainApp: React.FC = () => {
   const [showCheckin, setShowCheckin] = useState(false);
   const [showGames, setShowGames] = useState(false);
   const [activeChat, setActiveChat] = useState<any>(null);
+  const [activeMatchDetail, setActiveMatchDetail] = useState<any>(null);
 
   useEffect(() => { loadData(); }, []);
 
@@ -1609,17 +1888,7 @@ const MainApp: React.FC = () => {
                 testID={`match-${i}`}
                 key={m.match_id}
                 style={[styles.matchCard, { borderColor: tierColors[m.tier] }]}
-                onPress={() => {
-                  if (m.tier === 'spicy') setActiveChat(m);
-                  else Alert.alert(
-                    `${m.tier.toUpperCase()} Match`,
-                    m.tier === 'possible' ? 'Upgrade to Spicy for full profile & messaging!' : '',
-                    [
-                      { text: 'Cancel', style: 'cancel' },
-                      ...(m.tier === 'possible' ? [{ text: 'Upgrade', onPress: () => handleUpgradeMatch(m) }] : [])
-                    ]
-                  );
-                }}>
+                onPress={() => setActiveMatchDetail(m)}>
                 {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
                   : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
                 <View style={styles.matchInfo}>
@@ -1769,6 +2038,16 @@ const MainApp: React.FC = () => {
       </Modal>
       <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
         {activeChat && <ChatScreen match={activeChat} onClose={() => setActiveChat(null)} />}
+      </Modal>
+      <Modal visible={!!activeMatchDetail} animationType="slide" presentationStyle="fullScreen">
+        {activeMatchDetail && (
+          <MatchDetailScreen
+            match={activeMatchDetail}
+            onClose={() => setActiveMatchDetail(null)}
+            onUpgraded={() => loadData()}
+            onOpenChat={(m) => setActiveChat(m)}
+          />
+        )}
       </Modal>
 
       <StatusBar style="light" />
@@ -1997,4 +2276,33 @@ const styles = StyleSheet.create({
   answerText: { color: COLORS.brand.primary, fontSize: 18, fontWeight: '600' },
   scoreTitle: { color: COLORS.brand.primary, fontSize: 48, fontWeight: '800', marginTop: 16 },
   scoreSub: { color: COLORS.text.secondary, fontSize: 16, marginTop: 8, marginBottom: 32 },
+
+  // Match Detail Screen
+  detailPhotoContainer: { width: '100%', aspectRatio: 1, backgroundColor: COLORS.background.secondary },
+  detailPhoto: { width: '100%', height: '100%' },
+  photoIndicators: { position: 'absolute', top: 12, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 6 },
+  photoDot: { width: 30, height: 3, backgroundColor: 'rgba(255,255,255,0.35)', borderRadius: 2 },
+  photoDotActive: { backgroundColor: COLORS.brand.primary },
+  photoNav: { position: 'absolute', top: 0, bottom: 0, width: 60, justifyContent: 'center', alignItems: 'center' },
+  detailBadge: { position: 'absolute', top: 36, right: 12 },
+  tierTrack: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingHorizontal: 24, paddingVertical: 20, backgroundColor: COLORS.background.secondary, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  tierStep: { flex: 1, alignItems: 'center', position: 'relative' },
+  tierCircle: { width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: COLORS.borders.default, backgroundColor: COLORS.background.tertiary, justifyContent: 'center', alignItems: 'center', zIndex: 2 },
+  tierCircleActive: { backgroundColor: COLORS.brand.primary, borderColor: COLORS.brand.primary },
+  tierStepNum: { color: COLORS.text.muted, fontSize: 13, fontWeight: '600' },
+  tierStepLabel: { color: COLORS.text.muted, fontSize: 11, marginTop: 6, textAlign: 'center', fontWeight: '500' },
+  tierStepLabelActive: { color: COLORS.brand.primary, fontWeight: '700' },
+  tierLine: { position: 'absolute', top: 16, right: '-50%', width: '100%', height: 2, backgroundColor: COLORS.borders.default, zIndex: 1 },
+  tierLineActive: { backgroundColor: COLORS.brand.primary },
+  detailCaption: { color: COLORS.text.secondary, fontSize: 16, fontStyle: 'italic', marginTop: 16, marginBottom: 8, textAlign: 'center' },
+  detailRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  detailLabel: { color: COLORS.text.secondary, fontSize: 14, marginLeft: 12, minWidth: 110 },
+  detailValue: { flex: 1, color: COLORS.text.primary, fontSize: 14, fontWeight: '500', textAlign: 'right' },
+  bioText: { color: COLORS.text.primary, fontSize: 15, lineHeight: 22, marginBottom: 8 },
+  detailFooter: { padding: 16, borderTopWidth: 1, borderTopColor: COLORS.borders.default, backgroundColor: COLORS.background.secondary },
+  upgradeHint: { color: COLORS.text.secondary, fontSize: 13, textAlign: 'center', marginBottom: 12, lineHeight: 18 },
+  spicyButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.brand.secondary, paddingVertical: 16, borderRadius: 30, ...shadow(COLORS.brand.secondary, 0.4) },
+  spicyButtonText: { color: COLORS.text.primary, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
+  pendingBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, backgroundColor: 'rgba(212,175,55,0.1)', borderRadius: 12, borderWidth: 1, borderColor: COLORS.brand.primary },
+  pendingText: { flex: 1, color: COLORS.text.primary, fontSize: 13 },
 });
