@@ -166,9 +166,9 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - ✅ Venues/Events Check-In with Google Places + Ticketmaster
 - ✅ 0.1 mile geolocation enforcement for check-ins
 - ✅ Chat UI with Klipy GIF picker
+- ✅ **Real-time messaging via WebSocket** (`/api/ws/{user_id}`) with typing indicators & online/offline status
 - ✅ Trivia Games (General via jService, Music via TheAudioDB)
 - ⏳ Push notifications for matches/messages
-- ⏳ Real-time messaging (polling-based currently)
 
 ## Bundle Identifiers
 - iOS Bundle ID: `com.hereandnowapp.hereandnow`

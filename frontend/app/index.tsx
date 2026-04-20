@@ -991,9 +991,78 @@ const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onCl
   const [gifQuery, setGifQuery] = useState('');
   const [gifs, setGifs] = useState<any[]>([]);
   const [gifLoading, setGifLoading] = useState(false);
+  const [otherTyping, setOtherTyping] = useState(false);
+  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const listRef = useRef<ScrollView>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const typingTimeoutRef = useRef<any>(null);
 
   useEffect(() => { loadMessages(); }, []);
+
+  // WebSocket for real-time messaging
+  useEffect(() => {
+    if (!user || !token) return;
+    const wsUrl = BACKEND_URL.replace(/^http/, 'ws') + `/api/ws/${user.id}?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => { setWsStatus('connected'); };
+
+    ws.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.type === 'new_message' && payload.message?.match_id === match.match_id) {
+          setMessages(prev => {
+            // Avoid duplicates (we might have already added our own sent message optimistically)
+            if (prev.some(m => m.id === payload.message.id)) return prev;
+            return [...prev, payload.message];
+          });
+          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
+        } else if (payload.type === 'typing' && payload.match_id === match.match_id && payload.from !== user.id) {
+          setOtherTyping(payload.is_typing);
+          if (payload.is_typing) {
+            setTimeout(() => setOtherTyping(false), 3000);
+          }
+        }
+      } catch (e) { console.log('WS parse error', e); }
+    };
+
+    ws.onclose = () => { setWsStatus('disconnected'); };
+    ws.onerror = (e) => { console.log('WS error', e); setWsStatus('disconnected'); };
+
+    // Keepalive ping every 30s
+    const pingInterval = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: 'ping' })); } catch {}
+      }
+    }, 30000);
+
+    return () => {
+      clearInterval(pingInterval);
+      try { ws.close(); } catch {}
+      wsRef.current = null;
+    };
+  }, [user?.id, token, match.match_id]);
+
+  const sendTypingIndicator = (isTyping: boolean) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({
+          type: 'typing',
+          match_id: match.match_id,
+          to: match.user.id,
+          is_typing: isTyping,
+        }));
+      } catch {}
+    }
+  };
+
+  const handleInputChange = (text: string) => {
+    setInput(text);
+    sendTypingIndicator(true);
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = setTimeout(() => sendTypingIndicator(false), 2000);
+  };
 
   const loadMessages = async () => {
     try {
@@ -1009,7 +1078,7 @@ const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onCl
   const sendMessage = async (content: string, contentType: string = 'text', gifUrl?: string) => {
     if (!content && !gifUrl) return;
     try {
-      const msg = await api.request(`/matches/${match.match_id}/messages`, {
+      await api.request(`/matches/${match.match_id}/messages`, {
         method: 'POST',
         body: JSON.stringify({
           match_id: match.match_id,
@@ -1019,10 +1088,10 @@ const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onCl
           gif_url: gifUrl,
         }),
       }, token);
-      setMessages([...messages, msg]);
+      // Message will arrive via WebSocket broadcast (sent to both sender & receiver)
       setInput('');
       setShowGifs(false);
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
+      sendTypingIndicator(false);
     } catch (e: any) {
       Alert.alert('Error', e.message);
     }
@@ -1059,8 +1128,16 @@ const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onCl
             <Ionicons name="person" size={20} color={COLORS.text.muted} />
           </View>
         )}
-        <Text style={styles.chatName}>{match.user.first_name}</Text>
-        <View style={{ flex: 1 }} />
+        <View style={{ flex: 1 }}>
+          <Text style={styles.chatName}>{match.user.first_name}</Text>
+          {otherTyping ? (
+            <Text style={styles.typingIndicator}>typing...</Text>
+          ) : (
+            <Text style={styles.wsStatusText}>
+              {wsStatus === 'connected' ? '● online' : wsStatus === 'connecting' ? '○ connecting...' : '○ offline'}
+            </Text>
+          )}
+        </View>
         <View style={styles.spicyBadge}>
           <Ionicons name="flame" size={14} color={COLORS.brand.secondary} />
           <Text style={styles.spicyBadgeText}>Spicy</Text>
@@ -1145,7 +1222,7 @@ const ChatScreen: React.FC<{ match: any; onClose: () => void }> = ({ match, onCl
             placeholder="Type a message..."
             placeholderTextColor={COLORS.text.muted}
             value={input}
-            onChangeText={setInput}
+            onChangeText={handleInputChange}
             multiline
           />
           <TouchableOpacity testID="send-btn" style={styles.sendBtn} onPress={() => sendMessage(input)}>
@@ -1807,6 +1884,8 @@ const styles = StyleSheet.create({
   chatHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default, gap: 12 },
   chatAvatar: { width: 40, height: 40, borderRadius: 20 },
   chatName: { color: COLORS.text.primary, fontSize: 16, fontWeight: '600' },
+  typingIndicator: { color: COLORS.brand.primary, fontSize: 11, fontStyle: 'italic', marginTop: 2 },
+  wsStatusText: { color: COLORS.text.muted, fontSize: 11, marginTop: 2 },
   spicyBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: 'rgba(139,0,0,0.15)', borderWidth: 1, borderColor: COLORS.brand.secondary },
   spicyBadgeText: { color: COLORS.brand.secondary, fontSize: 11, fontWeight: '600' },
   messageRow: { flexDirection: 'row', marginBottom: 8 },

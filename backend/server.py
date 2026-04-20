@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Query, UploadFile, File
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Query, UploadFile, File, WebSocket, WebSocketDisconnect
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -355,6 +355,45 @@ def calculate_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> fl
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
     
     return R * c
+
+# ==================== WEBSOCKET CONNECTION MANAGER ====================
+class ConnectionManager:
+    def __init__(self):
+        # user_id -> list of WebSocket connections (user can have multiple tabs/devices)
+        self.active_connections: Dict[str, List[WebSocket]] = {}
+
+    async def connect(self, user_id: str, websocket: WebSocket):
+        await websocket.accept()
+        if user_id not in self.active_connections:
+            self.active_connections[user_id] = []
+        self.active_connections[user_id].append(websocket)
+        logger.info(f"WebSocket connected for user {user_id}. Total connections: {len(self.active_connections[user_id])}")
+
+    def disconnect(self, user_id: str, websocket: WebSocket):
+        if user_id in self.active_connections:
+            try:
+                self.active_connections[user_id].remove(websocket)
+                if not self.active_connections[user_id]:
+                    del self.active_connections[user_id]
+            except ValueError:
+                pass
+            logger.info(f"WebSocket disconnected for user {user_id}")
+
+    async def send_to_user(self, user_id: str, payload: dict):
+        """Send a JSON payload to all active connections of a specific user."""
+        if user_id not in self.active_connections:
+            return
+        dead = []
+        for ws in self.active_connections[user_id]:
+            try:
+                await ws.send_json(payload)
+            except Exception as e:
+                logger.warning(f"Failed to send WS message to {user_id}: {e}")
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(user_id, ws)
+
+manager = ConnectionManager()
 
 # ==================== CONVERSATION STARTERS ====================
 CONVERSATION_STARTERS = [
@@ -883,7 +922,58 @@ async def send_message(
     
     await db.messages.insert_one(message.model_dump())
     
+    # Broadcast to both participants via WebSocket (serialize datetime)
+    payload = {
+        "type": "new_message",
+        "message": {
+            **message.model_dump(),
+            "created_at": message.created_at.isoformat(),
+        },
+    }
+    await manager.send_to_user(message_data.receiver_id, payload)
+    await manager.send_to_user(current_user["id"], payload)
+    
     return message.model_dump()
+
+# ==================== WEBSOCKET ENDPOINT ====================
+@app.websocket("/api/ws/{user_id}")
+async def websocket_endpoint(websocket: WebSocket, user_id: str, token: str = Query(...)):
+    """WebSocket connection for real-time messaging. Client connects with ?token=JWT"""
+    # Verify token
+    try:
+        payload = decode_token(token)
+        if payload.get("sub") != user_id:
+            await websocket.close(code=1008, reason="Token user mismatch")
+            return
+    except HTTPException:
+        await websocket.close(code=1008, reason="Invalid token")
+        return
+
+    await manager.connect(user_id, websocket)
+    try:
+        # Send a ready event
+        await websocket.send_json({"type": "connected", "user_id": user_id})
+        while True:
+            # Receive ping/keepalive or typing events from client
+            data = await websocket.receive_json()
+            if data.get("type") == "ping":
+                await websocket.send_json({"type": "pong"})
+            elif data.get("type") == "typing":
+                # Relay typing indicator to the other user in the match
+                other_user_id = data.get("to")
+                match_id = data.get("match_id")
+                if other_user_id and match_id:
+                    await manager.send_to_user(other_user_id, {
+                        "type": "typing",
+                        "match_id": match_id,
+                        "from": user_id,
+                        "is_typing": bool(data.get("is_typing", True)),
+                    })
+    except WebSocketDisconnect:
+        manager.disconnect(user_id, websocket)
+    except Exception as e:
+        logger.error(f"WebSocket error for user {user_id}: {e}")
+        manager.disconnect(user_id, websocket)
 
 # ==================== KLIPY GIF ENDPOINTS ====================
 @api_router.get("/gifs/search")
