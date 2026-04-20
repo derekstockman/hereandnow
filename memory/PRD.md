@@ -151,7 +151,8 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 
 ## Current Status
 - ✅ Authentication (email/password + biometric)
-- ✅ **Firebase Google & Apple Sign-In** (JS SDK integrated; backend exchanges Firebase user for MongoDB JWT)
+- ✅ **Firebase Google Sign-In** (verified working end-to-end)
+- ✅ **Firebase Apple Sign-In** (verified working end-to-end with Services ID `com.hereandnowapp.hereandnow.signin`)
 - ✅ Meta OAuth button (UI wired, ready for full OAuth flow)
 - ✅ User profiles with 30 fields (full editor with photo upload)
 - ✅ 3-tier profile system
@@ -168,3 +169,8 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - ✅ Trivia Games (General via jService, Music via TheAudioDB)
 - ⏳ Push notifications for matches/messages
 - ⏳ Real-time messaging (polling-based currently)
+
+## Bundle Identifiers
+- iOS Bundle ID: `com.hereandnowapp.hereandnow`
+- Android Package: `com.hereandnowapp.hereandnow`
+- Apple Services ID (Sign in with Apple): `com.hereandnowapp.hereandnow.signin`
