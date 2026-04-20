@@ -122,6 +122,18 @@ backend:
         comment: "Verified via curl: /api/admin/me, /api/admin/reports?status=pending|resolved, /api/admin/reports/stats, /api/admin/reports/{id}/resolve (dismiss + ban_user), /api/admin/users/{id}/unban. Dismiss flow tested end-to-end and state transitions correctly in MongoDB."
 
 frontend:
+  - task: "Unread Message Badges (Matches Tab + Per-Match)"
+    implemented: true
+    working: true
+    file: "backend/server.py, frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Backend: /api/matches enriched with unread_count + last_message per match (sorted unread-first). New /api/matches/unread-count endpoint for total. Frontend: red badge on Matches bottom tab icon with sum total, red circle badge on each match card's photo with per-match count, last message preview in bold when unread. Auto-refresh matches on tab switch and on chat close. Verified: 3 unread messages → badges show '3', opening chat marks all read → badges disappear."
+
   - task: "Admin Moderation Dashboard Screen"
     implemented: true
     working: true

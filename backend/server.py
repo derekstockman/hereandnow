@@ -942,10 +942,44 @@ async def get_matches(
                 "target_approved": match.get("target_approved", False),
                 "tier": tier_value,
                 "user": user_data,
-                "created_at": match["created_at"]
+                "created_at": match["created_at"],
+                "unread_count": await db.messages.count_documents({
+                    "match_id": match["id"],
+                    "receiver_id": current_user["id"],
+                    "read": False,
+                }),
+                "last_message": await _get_last_message_preview(match["id"]),
             })
     
+    # Sort so matches with unread messages float to the top, then by most recent activity
+    def _activity_ts(m):
+        lm = m.get("last_message")
+        ts = lm["created_at"] if lm and lm.get("created_at") else m.get("created_at")
+        try:
+            return ts.timestamp() if isinstance(ts, datetime) else 0
+        except Exception:
+            return 0
+
+    result.sort(key=lambda m: (-(m.get("unread_count") or 0), -_activity_ts(m)))
     return result
+
+async def _get_last_message_preview(match_id: str) -> Optional[Dict]:
+    """Return the most recent message in a match (or None) for list previews."""
+    msg = await db.messages.find_one(
+        {"match_id": match_id},
+        {"_id": 0, "id": 1, "sender_id": 1, "content": 1, "content_type": 1, "created_at": 1, "read": 1},
+        sort=[("created_at", -1)],
+    )
+    return msg
+
+@api_router.get("/matches/unread-count")
+async def get_total_unread(current_user: Dict = Depends(get_current_user)):
+    """Return the total number of unread messages across all matches for the current user."""
+    total = await db.messages.count_documents({
+        "receiver_id": current_user["id"],
+        "read": False,
+    })
+    return {"unread_count": total}
 
 @api_router.post("/matches/{match_id}/upgrade")
 async def upgrade_match(

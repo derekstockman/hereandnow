@@ -2256,6 +2256,26 @@ const MainApp: React.FC = () => {
 
   useEffect(() => { loadData(); }, []);
 
+  // Refresh matches whenever the user focuses the Matches tab — keeps unread counts fresh
+  useEffect(() => {
+    if (!token) return;
+    if (activeTab !== 'matches') return;
+    (async () => {
+      try {
+        const mt = await api.request('/matches', {}, token);
+        setMatches(mt);
+      } catch (e) { /* ignore */ }
+    })();
+  }, [activeTab, token]);
+
+  // Light-weight refresh helper (matches only) — used after closing a chat
+  const refreshMatches = async () => {
+    try {
+      const mt = await api.request('/matches', {}, token);
+      setMatches(mt);
+    } catch (e) { /* ignore */ }
+  };
+
   // Register for push notifications after login & set up notification tap handler
   useEffect(() => {
     if (!token) return;
@@ -2410,20 +2430,41 @@ const MainApp: React.FC = () => {
           </View>
         ) : (
           <View style={styles.matchesGrid}>
-            {matches.map((m, i) => (
-              <TouchableOpacity
-                testID={`match-${i}`}
-                key={m.match_id}
-                style={[styles.matchCard, { borderColor: tierColors[m.tier] }]}
-                onPress={() => setActiveMatchDetail(m)}>
-                {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
-                  : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
-                <View style={styles.matchInfo}>
-                  <Text style={styles.matchName}>{m.user.first_name}</Text>
-                  <Text style={[styles.tierText, { color: tierColors[m.tier] }]}>{m.tier.toUpperCase()}</Text>
-                </View>
-              </TouchableOpacity>
-            ))}
+            {matches.map((m, i) => {
+              const unread = m.unread_count || 0;
+              const lm = m.last_message;
+              const preview = lm
+                ? (lm.content_type === 'gif' ? '🎞 GIF' : (lm.content || '').slice(0, 40))
+                : null;
+              return (
+                <TouchableOpacity
+                  testID={`match-${i}`}
+                  key={m.match_id}
+                  style={[styles.matchCard, { borderColor: unread > 0 ? COLORS.status.error : tierColors[m.tier] }]}
+                  onPress={() => setActiveMatchDetail(m)}>
+                  <View>
+                    {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
+                      : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
+                    {unread > 0 && (
+                      <View style={styles.matchUnreadBadge} testID={`match-unread-${i}`}>
+                        <Text style={styles.matchUnreadText}>{unread > 99 ? '99+' : unread}</Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.matchInfo}>
+                    <Text style={styles.matchName}>{m.user.first_name}</Text>
+                    <Text style={[styles.tierText, { color: tierColors[m.tier] }]}>{m.tier.toUpperCase()}</Text>
+                    {preview ? (
+                      <Text
+                        style={[styles.matchPreview, unread > 0 && styles.matchPreviewUnread]}
+                        numberOfLines={1}>
+                        {preview}
+                      </Text>
+                    ) : null}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -2549,19 +2590,33 @@ const MainApp: React.FC = () => {
           { id: 'matches', icon: 'heart', label: 'Matches' },
           { id: 'venues', icon: 'location', label: 'Venues' },
           { id: 'profile', icon: 'person', label: 'Profile' },
-        ].map(t => (
-          <TouchableOpacity
-            key={t.id}
-            testID={`tab-${t.id}`}
-            style={styles.tabItem}
-            onPress={() => setActiveTab(t.id)}>
-            <Ionicons
-              name={(activeTab === t.id ? t.icon : `${t.icon}-outline`) as any}
-              size={24}
-              color={activeTab === t.id ? COLORS.brand.primary : COLORS.text.muted} />
-            <Text style={[styles.tabLabel, activeTab === t.id && styles.activeTabLabel]}>{t.label}</Text>
-          </TouchableOpacity>
-        ))}
+        ].map(t => {
+          const totalUnread = t.id === 'matches'
+            ? matches.reduce((sum: number, m: any) => sum + (m.unread_count || 0), 0)
+            : 0;
+          return (
+            <TouchableOpacity
+              key={t.id}
+              testID={`tab-${t.id}`}
+              style={styles.tabItem}
+              onPress={() => setActiveTab(t.id)}>
+              <View>
+                <Ionicons
+                  name={(activeTab === t.id ? t.icon : `${t.icon}-outline`) as any}
+                  size={24}
+                  color={activeTab === t.id ? COLORS.brand.primary : COLORS.text.muted} />
+                {totalUnread > 0 && (
+                  <View style={styles.tabBadge} testID="tab-unread-badge">
+                    <Text style={styles.tabBadgeText}>
+                      {totalUnread > 99 ? '99+' : totalUnread}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text style={[styles.tabLabel, activeTab === t.id && styles.activeTabLabel]}>{t.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
       {/* Modals */}
@@ -2584,7 +2639,7 @@ const MainApp: React.FC = () => {
         <AdminDashboardScreen onClose={() => setShowAdmin(false)} />
       </Modal>
       <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
-        {activeChat && <ChatScreen match={activeChat} onClose={() => setActiveChat(null)} />}
+        {activeChat && <ChatScreen match={activeChat} onClose={() => { setActiveChat(null); refreshMatches(); }} />}
       </Modal>
       <Modal visible={!!activeMatchDetail} animationType="slide" presentationStyle="fullScreen">
         {activeMatchDetail && (
@@ -2695,6 +2750,12 @@ const styles = StyleSheet.create({
   matchImage: { width: '100%', height: 180 },
   matchInfo: { padding: 12 },
   matchName: { fontSize: 16, fontWeight: '600', color: COLORS.text.primary, marginBottom: 4 },
+  matchPreview: { marginTop: 6, fontSize: 12, color: COLORS.text.muted },
+  matchPreviewUnread: { color: COLORS.text.primary, fontWeight: '600' },
+  matchUnreadBadge: { position: 'absolute', top: 8, right: 8, minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: COLORS.status.error, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: COLORS.background.secondary },
+  matchUnreadText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  tabBadge: { position: 'absolute', top: -4, right: -10, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 5, backgroundColor: COLORS.status.error, justifyContent: 'center', alignItems: 'center', borderWidth: 1.5, borderColor: COLORS.background.secondary },
+  tabBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
   tierText: { fontSize: 10, fontWeight: '700', letterSpacing: 1 },
 
   checkinButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: COLORS.brand.primary, paddingVertical: 18, borderRadius: 16, marginBottom: 24 },
