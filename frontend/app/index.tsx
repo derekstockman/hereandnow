@@ -24,6 +24,9 @@ import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import Constants from 'expo-constants';
 import { signInWithGoogle, signInWithApple, firebaseSignOut, SocialUser } from '../lib/firebase';
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
@@ -44,6 +47,48 @@ const storage = {
     return SecureStore.deleteItemAsync(key);
   },
 };
+
+
+// ==================== PUSH NOTIFICATIONS ====================
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+async function registerForPushNotifications(): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  if (!Device.isDevice) {
+    console.log('Push notifications only work on physical devices');
+    return null;
+  }
+  try {
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+    if (finalStatus !== 'granted') {
+      console.log('Push notification permission denied');
+      return null;
+    }
+    const projectId =
+      (Constants.expoConfig as any)?.extra?.eas?.projectId ||
+      (Constants as any)?.easConfig?.projectId;
+    const tokenResult = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    return tokenResult.data;
+  } catch (e) {
+    console.log('Push registration error:', e);
+    return null;
+  }
+}
 
 // ==================== COLORS ====================
 const COLORS = {
@@ -1404,6 +1449,41 @@ const MainApp: React.FC = () => {
   const [activeChat, setActiveChat] = useState<any>(null);
 
   useEffect(() => { loadData(); }, []);
+
+  // Register for push notifications after login & set up notification tap handler
+  useEffect(() => {
+    if (!token) return;
+
+    (async () => {
+      const pushToken = await registerForPushNotifications();
+      if (pushToken) {
+        try {
+          await api.request('/users/me/push-token', {
+            method: 'POST',
+            body: JSON.stringify({ push_token: pushToken }),
+          }, token);
+          console.log('Push token registered:', pushToken.substring(0, 40) + '...');
+        } catch (e) {
+          console.log('Failed to register push token:', e);
+        }
+      }
+    })();
+
+    // Listen for notification taps (when user taps a push notification)
+    const subscription = Notifications.addNotificationResponseReceivedListener(response => {
+      const data = response.notification.request.content.data as any;
+      if (data?.type === 'message' && data?.match_id) {
+        // Find match by id and open chat
+        const match = matches.find(m => m.match_id === data.match_id);
+        if (match) setActiveChat(match);
+        else setActiveTab('matches');
+      } else if (data?.type === 'match') {
+        setActiveTab('matches');
+      }
+    });
+
+    return () => { subscription.remove(); };
+  }, [token, matches]);
 
   const loadData = async () => {
     setLoading(true);

@@ -153,6 +153,9 @@ class UserProfile(BaseModel):
     selfie_photo: Optional[str] = None
     meta_access_token: Optional[str] = None
     
+    # Push notifications
+    push_token: Optional[str] = None
+    
     # Metrics
     profile_views: int = 0
     likes_received: int = 0
@@ -395,6 +398,53 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+# ==================== PUSH NOTIFICATIONS (Expo Push Service) ====================
+EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+
+async def send_push_notification(
+    push_token: str,
+    title: str,
+    body: str,
+    data: Optional[Dict] = None,
+):
+    """Send a push notification via Expo Push Service.
+    Only fires for valid ExponentPushToken[...] format tokens.
+    """
+    if not push_token or not push_token.startswith("ExponentPushToken"):
+        return
+    
+    payload = {
+        "to": push_token,
+        "title": title,
+        "body": body,
+        "sound": "default",
+        "priority": "high",
+        "data": data or {},
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                EXPO_PUSH_URL,
+                json=payload,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+            )
+            if response.status_code != 200:
+                logger.warning(f"Push notification failed: {response.status_code} {response.text[:200]}")
+            else:
+                logger.info(f"Push notification sent to {push_token[:30]}...")
+    except Exception as e:
+        logger.warning(f"Push notification error: {e}")
+
+async def notify_user(user_id: str, title: str, body: str, data: Optional[Dict] = None):
+    """Send push notification to user ONLY if they don't have an active WebSocket connection."""
+    if user_id in manager.active_connections:
+        # User is online via WebSocket, no push needed
+        return
+    user = await db.users.find_one({"id": user_id}, {"push_token": 1, "_id": 0})
+    if user and user.get("push_token"):
+        await send_push_notification(user["push_token"], title, body, data)
+
 # ==================== CONVERSATION STARTERS ====================
 CONVERSATION_STARTERS = [
     "What's the best trip you've ever taken?",
@@ -620,6 +670,21 @@ async def get_user_metrics(current_user: Dict = Depends(get_current_user)):
         "swipes_remaining": 10 - current_user.get("swipes_today", 0)
     }
 
+class PushTokenRequest(BaseModel):
+    push_token: str
+
+@api_router.post("/users/me/push-token")
+async def register_push_token(
+    req: PushTokenRequest,
+    current_user: Dict = Depends(get_current_user),
+):
+    """Register or update the user's Expo push notification token."""
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$set": {"push_token": req.push_token, "updated_at": datetime.now(timezone.utc)}}
+    )
+    return {"status": "registered"}
+
 # ==================== DISCOVERY & SWIPE ENDPOINTS ====================
 @api_router.get("/discover")
 async def discover_users(
@@ -758,6 +823,23 @@ async def swipe(
             await db.users.update_one(
                 {"id": target_user_id},
                 {"$inc": {"matches_possible": 1}}
+            )
+            
+            # Push notifications for BOTH users about the new match
+            current_name = current_user.get("first_name", "Someone")
+            target = await db.users.find_one({"id": target_user_id}, {"first_name": 1, "_id": 0})
+            target_name = target.get("first_name", "Someone") if target else "Someone"
+            await notify_user(
+                target_user_id,
+                title="It's a Match! 🔥",
+                body=f"You and {current_name} just matched! Check them out.",
+                data={"type": "match", "match_id": match.id, "other_user_id": current_user["id"]},
+            )
+            await notify_user(
+                current_user["id"],
+                title="It's a Match! 🔥",
+                body=f"You and {target_name} just matched! Check them out.",
+                data={"type": "match", "match_id": match.id, "other_user_id": target_user_id},
             )
             
             return {"matched": True, "match_id": match.id, "tier": ProfileTier.POSSIBLE}
@@ -932,6 +1014,16 @@ async def send_message(
     }
     await manager.send_to_user(message_data.receiver_id, payload)
     await manager.send_to_user(current_user["id"], payload)
+    
+    # Send push notification to receiver if they're not online
+    sender_name = current_user.get("first_name", "Someone")
+    preview = message_data.content[:80] if message_data.content_type == "text" else "Sent a GIF 🎬"
+    await notify_user(
+        message_data.receiver_id,
+        title=f"{sender_name}",
+        body=preview,
+        data={"type": "message", "match_id": match_id, "sender_id": current_user["id"]},
+    )
     
     return message.model_dump()
 

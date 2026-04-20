@@ -168,7 +168,8 @@ Ember is a premium dating application with a 3-tiered profile system, designed w
 - ✅ Chat UI with Klipy GIF picker
 - ✅ **Real-time messaging via WebSocket** (`/api/ws/{user_id}`) with typing indicators & online/offline status
 - ✅ Trivia Games (General via jService, Music via TheAudioDB)
-- ⏳ Push notifications for matches/messages
+- ✅ **Push notifications via expo-notifications + Expo Push Service** — fires on new messages & matches when recipient is OFFLINE (no active WebSocket). Tap handler navigates to match/chat.
+- ⏳ Tier 2 → Tier 3 upgrade approval UI
 
 ## Bundle Identifiers
 - iOS Bundle ID: `com.hereandnowapp.hereandnow`
