@@ -498,6 +498,7 @@ const ProfileEditorScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => 
     conversation_question: user?.conversation_starter?.question || '',
     conversation_answer: user?.conversation_starter?.answer || '',
     primary_photo: user?.primary_photo || '',
+    additional_photos: Array.isArray(user?.additional_photos) ? user.additional_photos : [],
     member_types: user?.member_types || [],
   });
 
@@ -516,6 +517,38 @@ const ProfileEditorScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => 
       setForm({ ...form, primary_photo: `data:image/jpeg;base64,${result.assets[0].base64}` });
     }
   };
+
+  const addAdditionalPhoto = async () => {
+    if ((form.additional_photos || []).length >= 3) {
+      Alert.alert('Max 3 photos', 'You can upload up to 3 additional photos for Tier 2');
+      return;
+    }
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.5, base64: true, allowsEditing: true, aspect: [1, 1],
+    });
+    if (!result.canceled && result.assets[0]) {
+      const newPhoto = `data:image/jpeg;base64,${result.assets[0].base64}`;
+      setForm({ ...form, additional_photos: [...(form.additional_photos || []), newPhoto] });
+    }
+  };
+
+  const removeAdditionalPhoto = (idx: number) => {
+    const next = [...(form.additional_photos || [])];
+    next.splice(idx, 1);
+    setForm({ ...form, additional_photos: next });
+  };
+
+  const movePhoto = (idx: number, dir: -1 | 1) => {
+    const next = [...(form.additional_photos || [])];
+    const newIdx = idx + dir;
+    if (newIdx < 0 || newIdx >= next.length) return;
+    [next[idx], next[newIdx]] = [next[newIdx], next[idx]];
+    setForm({ ...form, additional_photos: next });
+  };
+
 
   const toggleMemberType = (type: string) => {
     const current = form.member_types || [];
@@ -590,6 +623,50 @@ const ProfileEditorScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => 
             </View>
           )}
         </TouchableOpacity>
+
+        {/* Additional Photos (Tier 2 unlock) */}
+        <Text style={styles.sectionHeader}>Additional Photos</Text>
+        <Text style={styles.sectionHint}>Unlocked when you upgrade to Possible tier. Up to 3 photos.</Text>
+        <View style={styles.additionalPhotosGrid}>
+          {(form.additional_photos || []).map((photo: string, idx: number) => (
+            <View key={idx} style={styles.additionalPhotoWrap} testID={`additional-photo-${idx}`}>
+              <Image source={{ uri: photo }} style={styles.additionalPhotoImg} />
+              <TouchableOpacity
+                testID={`remove-photo-${idx}`}
+                style={styles.photoRemoveBtn}
+                onPress={() => removeAdditionalPhoto(idx)}>
+                <Ionicons name="close" size={18} color={COLORS.text.primary} />
+              </TouchableOpacity>
+              <View style={styles.photoReorderBar}>
+                <TouchableOpacity
+                  testID={`photo-move-left-${idx}`}
+                  style={[styles.photoReorderBtn, idx === 0 && styles.photoReorderDisabled]}
+                  onPress={() => movePhoto(idx, -1)}
+                  disabled={idx === 0}>
+                  <Ionicons name="chevron-back" size={16} color={COLORS.text.primary} />
+                </TouchableOpacity>
+                <Text style={styles.photoOrderNum}>{idx + 1}</Text>
+                <TouchableOpacity
+                  testID={`photo-move-right-${idx}`}
+                  style={[styles.photoReorderBtn, idx === (form.additional_photos.length - 1) && styles.photoReorderDisabled]}
+                  onPress={() => movePhoto(idx, 1)}
+                  disabled={idx === (form.additional_photos.length - 1)}>
+                  <Ionicons name="chevron-forward" size={16} color={COLORS.text.primary} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))}
+          {(form.additional_photos || []).length < 3 && (
+            <TouchableOpacity
+              testID="add-additional-photo-btn"
+              style={[styles.additionalPhotoWrap, styles.addPhotoPlaceholder]}
+              onPress={addAdditionalPhoto}>
+              <Ionicons name="add" size={36} color={COLORS.brand.primary} />
+              <Text style={styles.addPhotoText}>Add Photo</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
 
         {/* Caption */}
         <Text style={styles.sectionHeader}>Your Caption</Text>
@@ -2189,6 +2266,16 @@ const styles = StyleSheet.create({
   uploadedPhoto: { width: '100%', height: '100%' },
   photoPlaceholder: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   photoPlaceholderText: { color: COLORS.text.secondary, marginTop: 8 },
+  additionalPhotosGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  additionalPhotoWrap: { width: (width - 48) / 3, aspectRatio: 1, backgroundColor: COLORS.background.secondary, borderRadius: 12, overflow: 'hidden', position: 'relative', borderWidth: 1, borderColor: COLORS.borders.default },
+  additionalPhotoImg: { width: '100%', height: '100%' },
+  photoRemoveBtn: { position: 'absolute', top: 4, right: 4, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center' },
+  photoReorderBar: { position: 'absolute', bottom: 4, left: 4, right: 4, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 12, paddingHorizontal: 4 },
+  photoReorderBtn: { width: 22, height: 22, justifyContent: 'center', alignItems: 'center' },
+  photoReorderDisabled: { opacity: 0.25 },
+  photoOrderNum: { color: COLORS.brand.primary, fontSize: 11, fontWeight: '700' },
+  addPhotoPlaceholder: { borderStyle: 'dashed', borderColor: COLORS.brand.primary, borderWidth: 2, justifyContent: 'center', alignItems: 'center' },
+  addPhotoText: { color: COLORS.brand.primary, fontSize: 11, marginTop: 4 },
   optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, backgroundColor: COLORS.background.secondary, borderRadius: 12, marginBottom: 8, borderWidth: 1, borderColor: COLORS.borders.default },
   optionRowActive: { borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.1)' },
   optionText: { color: COLORS.text.primary, fontSize: 14 },
