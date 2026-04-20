@@ -24,7 +24,7 @@ import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { signInWithGoogle, signInWithApple, firebaseSignOut, SocialUser } from './_firebase';
+import { signInWithGoogle, signInWithApple, firebaseSignOut, SocialUser } from '../lib/firebase';
 
 const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 const { width, height } = Dimensions.get('window');

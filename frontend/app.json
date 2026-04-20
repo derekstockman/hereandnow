@@ -10,6 +10,8 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.hereandnowapp.hereandnow",
+      "usesAppleSignIn": true,
       "infoPlist": {
         "NSCameraUsageDescription": "Take photos for your profile and verification",
         "NSPhotoLibraryUsageDescription": "Choose photos for your profile",
@@ -18,6 +20,7 @@
       }
     },
     "android": {
+      "package": "com.hereandnowapp.hereandnow",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#050505"
