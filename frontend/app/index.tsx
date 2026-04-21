@@ -2241,6 +2241,7 @@ const MainApp: React.FC = () => {
   const [profiles, setProfiles] = useState<any[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [matches, setMatches] = useState<any[]>([]);
+  const [matchFilter, setMatchFilter] = useState<'all' | 'initial' | 'possible' | 'spicy'>('all');
   const [metrics, setMetrics] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -2420,54 +2421,145 @@ const MainApp: React.FC = () => {
 
   const renderMatches = () => {
     const tierColors: any = { initial: COLORS.borders.default, possible: COLORS.brand.primary, spicy: COLORS.brand.secondary };
+
+    // Counts per tier (for chip badges)
+    const counts = {
+      all: matches.length,
+      initial: matches.filter((m: any) => m.tier === 'initial').length,
+      possible: matches.filter((m: any) => m.tier === 'possible').length,
+      spicy: matches.filter((m: any) => m.tier === 'spicy').length,
+    };
+
+    // Filtered list based on active chip
+    const filtered = matchFilter === 'all'
+      ? matches
+      : matches.filter((m: any) => m.tier === matchFilter);
+
+    const filterTabs: { id: typeof matchFilter; label: string; icon: any }[] = [
+      { id: 'all', label: 'All', icon: 'infinite' },
+      { id: 'initial', label: 'New', icon: 'sparkles' },
+      { id: 'possible', label: 'Possible', icon: 'heart' },
+      { id: 'spicy', label: 'Spicy', icon: 'flame' },
+    ];
+
     return (
-      <ScrollView style={styles.tabContent}>
-        <Text style={styles.sectionTitle}>Your Matches</Text>
-        {matches.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Ionicons name="heart-outline" size={64} color={COLORS.text.muted} />
-            <Text style={styles.emptyTitle}>No matches yet</Text>
-          </View>
-        ) : (
-          <View style={styles.matchesGrid}>
-            {matches.map((m, i) => {
-              const unread = m.unread_count || 0;
-              const lm = m.last_message;
-              const preview = lm
-                ? (lm.content_type === 'gif' ? '🎞 GIF' : (lm.content || '').slice(0, 40))
-                : null;
-              return (
-                <TouchableOpacity
-                  testID={`match-${i}`}
-                  key={m.match_id}
-                  style={[styles.matchCard, { borderColor: unread > 0 ? COLORS.status.error : tierColors[m.tier] }]}
-                  onPress={() => setActiveMatchDetail(m)}>
-                  <View>
-                    {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
-                      : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
-                    {unread > 0 && (
-                      <View style={styles.matchUnreadBadge} testID={`match-unread-${i}`}>
-                        <Text style={styles.matchUnreadText}>{unread > 99 ? '99+' : unread}</Text>
-                      </View>
-                    )}
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.sectionTitle, { paddingHorizontal: 16, paddingTop: 16 }]}>Your Matches</Text>
+
+        {/* Filter chips row */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterChipsRow}
+          style={{ flexGrow: 0 }}>
+          {filterTabs.map(t => {
+            const active = matchFilter === t.id;
+            const count = counts[t.id];
+            const tierColor = t.id === 'spicy' ? COLORS.brand.secondary
+              : t.id === 'possible' ? COLORS.brand.primary
+              : t.id === 'initial' ? COLORS.text.secondary
+              : COLORS.brand.primary;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                testID={`match-filter-${t.id}`}
+                onPress={() => setMatchFilter(t.id)}
+                style={[
+                  styles.filterChip,
+                  active && { backgroundColor: tierColor, borderColor: tierColor },
+                ]}>
+                <Ionicons
+                  name={t.icon}
+                  size={14}
+                  color={active ? COLORS.background.primary : COLORS.text.secondary} />
+                <Text style={[
+                  styles.filterChipText,
+                  active && { color: COLORS.background.primary, fontWeight: '700' },
+                ]}>
+                  {t.label}
+                </Text>
+                {count > 0 && (
+                  <View style={[
+                    styles.filterChipCount,
+                    active && { backgroundColor: 'rgba(0,0,0,0.2)' },
+                  ]}>
+                    <Text style={[
+                      styles.filterChipCountText,
+                      active && { color: COLORS.background.primary },
+                    ]}>
+                      {count}
+                    </Text>
                   </View>
-                  <View style={styles.matchInfo}>
-                    <Text style={styles.matchName}>{m.user.first_name}</Text>
-                    <Text style={[styles.tierText, { color: tierColors[m.tier] }]}>{m.tier.toUpperCase()}</Text>
-                    {preview ? (
-                      <Text
-                        style={[styles.matchPreview, unread > 0 && styles.matchPreviewUnread]}
-                        numberOfLines={1}>
-                        {preview}
-                      </Text>
-                    ) : null}
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
-      </ScrollView>
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        <ScrollView style={styles.tabContent}>
+          {filtered.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons
+                name={matchFilter === 'spicy' ? 'flame-outline' : 'heart-outline'}
+                size={64}
+                color={COLORS.text.muted} />
+              <Text style={styles.emptyTitle}>
+                {matches.length === 0
+                  ? 'No matches yet'
+                  : matchFilter === 'initial' ? 'No new matches'
+                  : matchFilter === 'possible' ? 'No Possible matches'
+                  : matchFilter === 'spicy' ? 'No Spicy matches yet'
+                  : 'No matches yet'}
+              </Text>
+              <Text style={styles.sectionHint}>
+                {matchFilter === 'spicy'
+                  ? 'Upgrade a Possible match from both sides to unlock chat.'
+                  : matchFilter === 'possible'
+                  ? 'New matches become Possible once both of you approve.'
+                  : 'Keep swiping to find your spark!'}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.matchesGrid}>
+              {filtered.map((m, i) => {
+                const unread = m.unread_count || 0;
+                const lm = m.last_message;
+                const preview = lm
+                  ? (lm.content_type === 'gif' ? '🎞 GIF' : (lm.content || '').slice(0, 40))
+                  : null;
+                return (
+                  <TouchableOpacity
+                    testID={`match-${i}`}
+                    key={m.match_id}
+                    style={[styles.matchCard, { borderColor: unread > 0 ? COLORS.status.error : tierColors[m.tier] }]}
+                    onPress={() => setActiveMatchDetail(m)}>
+                    <View>
+                      {m.user.primary_photo ? <Image source={{ uri: m.user.primary_photo }} style={styles.matchImage} />
+                        : <View style={[styles.matchImage, styles.placeholderImage]}><Ionicons name="person" size={40} color={COLORS.text.muted} /></View>}
+                      {unread > 0 && (
+                        <View style={styles.matchUnreadBadge} testID={`match-unread-${i}`}>
+                          <Text style={styles.matchUnreadText}>{unread > 99 ? '99+' : unread}</Text>
+                        </View>
+                      )}
+                    </View>
+                    <View style={styles.matchInfo}>
+                      <Text style={styles.matchName}>{m.user.first_name}</Text>
+                      <Text style={[styles.tierText, { color: tierColors[m.tier] }]}>{m.tier.toUpperCase()}</Text>
+                      {preview ? (
+                        <Text
+                          style={[styles.matchPreview, unread > 0 && styles.matchPreviewUnread]}
+                          numberOfLines={1}>
+                          {preview}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+        </ScrollView>
+      </View>
     );
   };
 
@@ -2746,6 +2838,11 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 18, fontWeight: '600', color: COLORS.text.primary, marginTop: 16, marginBottom: 8, textAlign: 'center' },
 
   matchesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  filterChipsRow: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
+  filterChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default },
+  filterChipText: { color: COLORS.text.secondary, fontSize: 13, fontWeight: '600' },
+  filterChipCount: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: COLORS.background.tertiary, justifyContent: 'center', alignItems: 'center' },
+  filterChipCountText: { color: COLORS.text.secondary, fontSize: 11, fontWeight: '700' },
   matchCard: { width: (width - 44) / 2, borderRadius: 16, backgroundColor: COLORS.background.secondary, borderWidth: 2, overflow: 'hidden' },
   matchImage: { width: '100%', height: 180 },
   matchInfo: { padding: 12 },

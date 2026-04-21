@@ -122,6 +122,18 @@ backend:
         comment: "Verified via curl: /api/admin/me, /api/admin/reports?status=pending|resolved, /api/admin/reports/stats, /api/admin/reports/{id}/resolve (dismiss + ban_user), /api/admin/users/{id}/unban. Dismiss flow tested end-to-end and state transitions correctly in MongoDB."
 
 frontend:
+  - task: "Match Filter Tabs (All / New / Possible / Spicy)"
+    implemented: true
+    working: true
+    file: "frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Added horizontal filter chip row at top of Matches tab with 4 filters: All, New (initial), Possible, Spicy. Each chip shows live count, adopts its tier color when active (gold for Possible, red for Spicy, grey for New). Client-side filtering for instant response. Empty states per filter with helpful hint text. Verified via screenshots: All(4), New(2), Possible(1), Spicy(1) — all render correctly. TestIDs: match-filter-{all|initial|possible|spicy}."
+
   - task: "Unread Message Badges (Matches Tab + Per-Match)"
     implemented: true
     working: true
