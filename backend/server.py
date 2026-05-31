@@ -173,6 +173,9 @@ class UserProfile(BaseModel):
     swipes_today: int = 0
     last_swipe_reset: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     
+    # Onboarding
+    onboarded: bool = False
+    
     # Timestamps
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -229,6 +232,7 @@ class UserUpdate(BaseModel):
     age_range_max: Optional[int] = None
     member_types: Optional[List[MemberType]] = None
     preferred_member_types: Optional[List[MemberType]] = None
+    onboarded: Optional[bool] = None
 
 class Match(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))

@@ -122,6 +122,18 @@ backend:
         comment: "Verified via curl: /api/admin/me, /api/admin/reports?status=pending|resolved, /api/admin/reports/stats, /api/admin/reports/{id}/resolve (dismiss + ban_user), /api/admin/users/{id}/unban. Dismiss flow tested end-to-end and state transitions correctly in MongoDB."
 
 frontend:
+  - task: "New-User Onboarding Flow"
+    implemented: true
+    working: true
+    file: "backend/server.py, frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Backend: added `onboarded: bool = False` to UserProfile + UserUpdate; existing demo users seeded as onboarded=True so flow doesn't disrupt them. Frontend: new OnboardingScreen modal shown whenever `!user.onboarded`. 4 steps with progress bar: (1) Welcome with 3-tier explainer, (2) Primary photo upload (required - Continue disabled until set), (3) Age + I am + Looking for chips (required), (4) Optional bio + location permission. CTA changes to 'Start Swiping' on final step. Verified each step via screenshots at 390×844. PUT /users/me with onboarded=true saves everything and refreshes user."
+
   - task: "Match Filter Tabs (All / New / Possible / Spicy)"
     implemented: true
     working: true

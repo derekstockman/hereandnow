@@ -2234,9 +2234,335 @@ const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   );
 };
 
+// ==================== ONBOARDING SCREEN ====================
+const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
+  const { user, token, refreshUser } = useAuth();
+  const [step, setStep] = useState(0);
+  const [saving, setSaving] = useState(false);
+
+  // Form state — only the essentials required to start swiping
+  const [primaryPhoto, setPrimaryPhoto] = useState<string | null>(user?.primary_photo || null);
+  const [age, setAge] = useState<string>(user?.age ? String(user.age) : '');
+  const [gender, setGender] = useState<string>(user?.gender || '');
+  const [lookingFor, setLookingFor] = useState<string>(user?.looking_for || '');
+  const [bio, setBio] = useState<string>(user?.bio || '');
+  const [location, setLocation] = useState<{ latitude: number; longitude: number } | null>(
+    user?.location?.latitude ? { latitude: user.location.latitude, longitude: user.location.longitude } : null
+  );
+  const [locationStatus, setLocationStatus] = useState<'idle' | 'requesting' | 'granted' | 'denied'>('idle');
+
+  const pickPhoto = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access to add your photo'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.5, base64: true, allowsEditing: true, aspect: [1, 1],
+    });
+    if (!result.canceled && result.assets[0]) {
+      setPrimaryPhoto(`data:image/jpeg;base64,${result.assets[0].base64}`);
+    }
+  };
+
+  const requestLocation = async () => {
+    setLocationStatus('requesting');
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setLocationStatus('denied');
+        Alert.alert('Permission needed', 'Location helps us show you matches nearby. You can skip and add it later in your profile.');
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({});
+      setLocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+      setLocationStatus('granted');
+    } catch (e: any) {
+      setLocationStatus('denied');
+      Alert.alert('Could not get location', e.message || 'Try again or skip for now.');
+    }
+  };
+
+  const canAdvance = () => {
+    if (step === 0) return true; // welcome
+    if (step === 1) return !!primaryPhoto;
+    if (step === 2) {
+      const ageNum = parseInt(age, 10);
+      return ageNum >= 18 && ageNum <= 99 && !!gender && !!lookingFor;
+    }
+    if (step === 3) return true; // bio is optional, location is optional
+    return true;
+  };
+
+  const handleNext = async () => {
+    if (step < 3) {
+      setStep(step + 1);
+      return;
+    }
+    // Final step — save everything and mark onboarded
+    setSaving(true);
+    try {
+      const payload: any = {
+        primary_photo: primaryPhoto,
+        age: parseInt(age, 10),
+        gender,
+        looking_for: lookingFor,
+        bio: bio || undefined,
+        onboarded: true,
+      };
+      if (location) {
+        payload.location = { latitude: location.latitude, longitude: location.longitude };
+      }
+      await api.request('/users/me', { method: 'PUT', body: JSON.stringify(payload) }, token);
+      await refreshUser();
+      onDone();
+    } catch (e: any) {
+      Alert.alert('Could not save', e.message || 'Try again');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const stepTitles = ['Welcome', 'Your Photo', 'About You', 'Almost Done'];
+  const totalSteps = 4;
+
+  return (
+    <SafeAreaView style={styles.container}>
+      {/* Progress bar */}
+      <View style={styles.onboardProgress}>
+        {Array.from({ length: totalSteps }).map((_, i) => (
+          <View
+            key={i}
+            style={[
+              styles.onboardProgressDot,
+              i <= step && { backgroundColor: COLORS.brand.primary, width: 32 },
+            ]}
+          />
+        ))}
+      </View>
+      <Text style={styles.onboardStepLabel}>STEP {step + 1} OF {totalSteps}</Text>
+
+      <ScrollView contentContainerStyle={styles.onboardContent} keyboardShouldPersistTaps="handled">
+        {/* Step 0: Welcome */}
+        {step === 0 && (
+          <View>
+            <Text style={styles.onboardTitle}>Welcome to Here &amp; Now, {user?.first_name}!</Text>
+            <Text style={styles.onboardSubtitle}>
+              Let&apos;s get your profile ready. It takes about a minute.
+            </Text>
+
+            <View style={styles.onboardTierBox}>
+              <Text style={styles.onboardTierTitle}>How it works</Text>
+              <View style={styles.onboardTierRow}>
+                <View style={[styles.onboardTierDot, { backgroundColor: COLORS.text.muted }]}>
+                  <Text style={styles.onboardTierNum}>1</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.onboardTierName}>Initial</Text>
+                  <Text style={styles.onboardTierDesc}>Match by swiping. Both like = it&apos;s on.</Text>
+                </View>
+              </View>
+              <View style={styles.onboardTierRow}>
+                <View style={[styles.onboardTierDot, { backgroundColor: COLORS.brand.primary }]}>
+                  <Text style={[styles.onboardTierNum, { color: COLORS.background.primary }]}>2</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.onboardTierName, { color: COLORS.brand.primary }]}>Possible</Text>
+                  <Text style={styles.onboardTierDesc}>See more photos &amp; essential details.</Text>
+                </View>
+              </View>
+              <View style={styles.onboardTierRow}>
+                <View style={[styles.onboardTierDot, { backgroundColor: COLORS.brand.secondary }]}>
+                  <Text style={[styles.onboardTierNum, { color: COLORS.text.primary }]}>3</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.onboardTierName, { color: COLORS.brand.secondary }]}>Getting Spicy</Text>
+                  <Text style={styles.onboardTierDesc}>Unlock chat &amp; the full profile.</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Step 1: Photo */}
+        {step === 1 && (
+          <View>
+            <Text style={styles.onboardTitle}>Add your best photo</Text>
+            <Text style={styles.onboardSubtitle}>
+              This is the first thing others will see. Pick something that feels like you.
+            </Text>
+
+            <TouchableOpacity
+              testID="onboard-photo-pick"
+              style={styles.onboardPhotoSlot}
+              onPress={pickPhoto}>
+              {primaryPhoto ? (
+                <>
+                  <Image source={{ uri: primaryPhoto }} style={styles.onboardPhotoImg} />
+                  <View style={styles.onboardPhotoOverlay}>
+                    <Ionicons name="camera" size={22} color="#fff" />
+                    <Text style={styles.onboardPhotoOverlayText}>Tap to change</Text>
+                  </View>
+                </>
+              ) : (
+                <View style={styles.onboardPhotoEmpty}>
+                  <Ionicons name="camera-outline" size={48} color={COLORS.brand.primary} />
+                  <Text style={styles.onboardPhotoEmptyText}>Tap to add photo</Text>
+                  <Text style={styles.onboardPhotoHint}>JPG or PNG, square works best</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Step 2: About You */}
+        {step === 2 && (
+          <View>
+            <Text style={styles.onboardTitle}>The basics</Text>
+            <Text style={styles.onboardSubtitle}>These help us find you better matches.</Text>
+
+            <Text style={styles.onboardFieldLabel}>Age</Text>
+            <TextInput
+              testID="onboard-age"
+              value={age}
+              onChangeText={setAge}
+              placeholder="25"
+              placeholderTextColor={COLORS.text.muted}
+              keyboardType="number-pad"
+              maxLength={2}
+              style={styles.onboardInput}
+            />
+
+            <Text style={styles.onboardFieldLabel}>I am</Text>
+            <View style={styles.onboardChipRow}>
+              {['woman', 'man', 'non-binary', 'other'].map(g => (
+                <TouchableOpacity
+                  key={g}
+                  testID={`onboard-gender-${g}`}
+                  onPress={() => setGender(g)}
+                  style={[styles.onboardChip, gender === g && styles.onboardChipActive]}>
+                  <Text style={[styles.onboardChipText, gender === g && styles.onboardChipTextActive]}>
+                    {g.charAt(0).toUpperCase() + g.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.onboardFieldLabel}>Looking for</Text>
+            <View style={styles.onboardChipRow}>
+              {['women', 'men', 'everyone'].map(g => (
+                <TouchableOpacity
+                  key={g}
+                  testID={`onboard-looking-${g}`}
+                  onPress={() => setLookingFor(g)}
+                  style={[styles.onboardChip, lookingFor === g && styles.onboardChipActive]}>
+                  <Text style={[styles.onboardChipText, lookingFor === g && styles.onboardChipTextActive]}>
+                    {g.charAt(0).toUpperCase() + g.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {/* Step 3: Bio + Location */}
+        {step === 3 && (
+          <View>
+            <Text style={styles.onboardTitle}>One last thing</Text>
+            <Text style={styles.onboardSubtitle}>
+              Tell us a little about you and where you&apos;re at. Both are optional.
+            </Text>
+
+            <Text style={styles.onboardFieldLabel}>Short bio</Text>
+            <TextInput
+              testID="onboard-bio"
+              value={bio}
+              onChangeText={setBio}
+              placeholder="What makes you, you?"
+              placeholderTextColor={COLORS.text.muted}
+              multiline
+              maxLength={140}
+              style={[styles.onboardInput, { height: 90, textAlignVertical: 'top' }]}
+            />
+            <Text style={styles.onboardCharCount}>{bio.length}/140</Text>
+
+            <Text style={styles.onboardFieldLabel}>Location</Text>
+            {location ? (
+              <View style={styles.onboardLocationBox}>
+                <Ionicons name="checkmark-circle" size={22} color={COLORS.status.success} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.onboardLocationLabel}>Location set</Text>
+                  <Text style={styles.onboardLocationCoords}>
+                    {location.latitude.toFixed(3)}, {location.longitude.toFixed(3)}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={requestLocation}>
+                  <Text style={{ color: COLORS.brand.primary, fontWeight: '600' }}>Update</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <TouchableOpacity
+                testID="onboard-location-btn"
+                style={styles.onboardLocationBtn}
+                onPress={requestLocation}
+                disabled={locationStatus === 'requesting'}>
+                {locationStatus === 'requesting' ? (
+                  <ActivityIndicator color={COLORS.brand.primary} />
+                ) : (
+                  <>
+                    <Ionicons name="location-outline" size={22} color={COLORS.brand.primary} />
+                    <Text style={styles.onboardLocationBtnText}>
+                      {locationStatus === 'denied' ? 'Try again' : 'Use my location'}
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            )}
+            <Text style={styles.onboardSkipNote}>
+              You can fine-tune everything later from your Profile.
+            </Text>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Footer with Back / Next buttons */}
+      <View style={styles.onboardFooter}>
+        {step > 0 && (
+          <TouchableOpacity
+            testID="onboard-back-btn"
+            style={styles.onboardBackBtn}
+            onPress={() => setStep(step - 1)}
+            disabled={saving}>
+            <Ionicons name="arrow-back" size={20} color={COLORS.text.primary} />
+            <Text style={styles.onboardBackText}>Back</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          testID="onboard-next-btn"
+          style={[styles.onboardNextBtn, !canAdvance() && styles.onboardNextDisabled]}
+          onPress={handleNext}
+          disabled={!canAdvance() || saving}>
+          {saving ? (
+            <ActivityIndicator color={COLORS.background.primary} />
+          ) : (
+            <>
+              <Text style={styles.onboardNextText}>
+                {step === 3 ? 'Start Swiping' : 'Continue'}
+              </Text>
+              <Ionicons
+                name={step === 3 ? 'flame' : 'arrow-forward'}
+                size={20}
+                color={COLORS.background.primary}
+              />
+            </>
+          )}
+        </TouchableOpacity>
+      </View>
+    </SafeAreaView>
+  );
+};
+
 // ==================== MAIN APP ====================
 const MainApp: React.FC = () => {
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState('discover');
   const [profiles, setProfiles] = useState<any[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -2733,6 +3059,13 @@ const MainApp: React.FC = () => {
       <Modal visible={!!activeChat} animationType="slide" presentationStyle="fullScreen">
         {activeChat && <ChatScreen match={activeChat} onClose={() => { setActiveChat(null); refreshMatches(); }} />}
       </Modal>
+      {/* Onboarding gate — shown for any user who hasn't finished setup yet */}
+      <Modal
+        visible={!!user && !user.onboarded}
+        animationType="slide"
+        presentationStyle="fullScreen">
+        <OnboardingScreen onDone={refreshUser} />
+      </Modal>
       <Modal visible={!!activeMatchDetail} animationType="slide" presentationStyle="fullScreen">
         {activeMatchDetail && (
           <MatchDetailScreen
@@ -3076,4 +3409,46 @@ const styles = StyleSheet.create({
   answerText: { color: COLORS.brand.primary, fontSize: 18, fontWeight: '600' },
   scoreTitle: { color: COLORS.brand.primary, fontSize: 48, fontWeight: '800', marginTop: 16 },
   scoreSub: { color: COLORS.text.secondary, fontSize: 16, marginTop: 8, marginBottom: 32 },
+
+  // Onboarding
+  onboardProgress: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6, paddingTop: 16, paddingBottom: 4 },
+  onboardProgressDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.borders.default },
+  onboardStepLabel: { textAlign: 'center', color: COLORS.text.muted, fontSize: 11, letterSpacing: 1.5, marginBottom: 8 },
+  onboardContent: { padding: 24, paddingBottom: 40 },
+  onboardTitle: { color: COLORS.text.primary, fontSize: 28, fontWeight: '800', marginBottom: 8 },
+  onboardSubtitle: { color: COLORS.text.secondary, fontSize: 15, lineHeight: 22, marginBottom: 24 },
+  onboardTierBox: { backgroundColor: COLORS.background.secondary, borderRadius: 16, padding: 20, gap: 16, marginTop: 8, borderWidth: 1, borderColor: COLORS.borders.default },
+  onboardTierTitle: { color: COLORS.text.muted, fontSize: 12, letterSpacing: 1.5, fontWeight: '700', marginBottom: 4 },
+  onboardTierRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  onboardTierDot: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  onboardTierNum: { color: COLORS.text.primary, fontWeight: '800', fontSize: 15 },
+  onboardTierName: { color: COLORS.text.primary, fontSize: 16, fontWeight: '700' },
+  onboardTierDesc: { color: COLORS.text.secondary, fontSize: 13, marginTop: 2 },
+  onboardPhotoSlot: { width: '100%', aspectRatio: 1, borderRadius: 20, overflow: 'hidden', backgroundColor: COLORS.background.secondary, borderWidth: 2, borderColor: COLORS.brand.primary, borderStyle: 'dashed', justifyContent: 'center', alignItems: 'center' },
+  onboardPhotoImg: { width: '100%', height: '100%' },
+  onboardPhotoOverlay: { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, backgroundColor: 'rgba(0,0,0,0.6)' },
+  onboardPhotoOverlayText: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  onboardPhotoEmpty: { alignItems: 'center', gap: 8, padding: 24 },
+  onboardPhotoEmptyText: { color: COLORS.brand.primary, fontSize: 17, fontWeight: '600', marginTop: 4 },
+  onboardPhotoHint: { color: COLORS.text.muted, fontSize: 12, marginTop: 4 },
+  onboardFieldLabel: { color: COLORS.text.secondary, fontSize: 13, fontWeight: '600', letterSpacing: 0.5, textTransform: 'uppercase', marginTop: 20, marginBottom: 10 },
+  onboardInput: { backgroundColor: COLORS.background.secondary, color: COLORS.text.primary, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, fontSize: 16, borderWidth: 1, borderColor: COLORS.borders.default },
+  onboardChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  onboardChip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 22, backgroundColor: COLORS.background.secondary, borderWidth: 1, borderColor: COLORS.borders.default },
+  onboardChipActive: { backgroundColor: COLORS.brand.primary, borderColor: COLORS.brand.primary },
+  onboardChipText: { color: COLORS.text.primary, fontSize: 14, fontWeight: '500' },
+  onboardChipTextActive: { color: COLORS.background.primary, fontWeight: '700' },
+  onboardCharCount: { color: COLORS.text.muted, fontSize: 11, textAlign: 'right', marginTop: 6 },
+  onboardLocationBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 16, borderRadius: 12, borderWidth: 1, borderColor: COLORS.brand.primary, backgroundColor: 'rgba(212,175,55,0.08)' },
+  onboardLocationBtnText: { color: COLORS.brand.primary, fontSize: 15, fontWeight: '600' },
+  onboardLocationBox: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, backgroundColor: COLORS.background.secondary, borderRadius: 12, borderWidth: 1, borderColor: COLORS.status.success },
+  onboardLocationLabel: { color: COLORS.text.primary, fontSize: 14, fontWeight: '600' },
+  onboardLocationCoords: { color: COLORS.text.muted, fontSize: 12, marginTop: 2 },
+  onboardSkipNote: { color: COLORS.text.muted, fontSize: 12, textAlign: 'center', marginTop: 20, fontStyle: 'italic' },
+  onboardFooter: { flexDirection: 'row', gap: 12, padding: 16, borderTopWidth: 1, borderTopColor: COLORS.borders.default, backgroundColor: COLORS.background.primary },
+  onboardBackBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 18, paddingVertical: 14, borderRadius: 30, borderWidth: 1, borderColor: COLORS.borders.default },
+  onboardBackText: { color: COLORS.text.primary, fontSize: 15, fontWeight: '600' },
+  onboardNextBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 30, backgroundColor: COLORS.brand.primary, ...shadow(COLORS.brand.primary, 0.4) },
+  onboardNextDisabled: { backgroundColor: COLORS.borders.default, opacity: 0.5 },
+  onboardNextText: { color: COLORS.background.primary, fontSize: 16, fontWeight: '700', letterSpacing: 0.3 },
 });
