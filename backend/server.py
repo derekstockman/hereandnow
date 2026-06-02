@@ -100,6 +100,7 @@ class UserProfile(BaseModel):
     primary_photo: Optional[str] = None  # base64 encoded
     caption_type: CaptionType = CaptionType.ERRANDS
     conversation_starter: Optional[ConversationStarter] = None
+    conversation_starters: List[ConversationStarter] = []  # up to 5 progressive prompts
     
     # Tier 2 - Possible (after mutual swipe)
     last_name: Optional[str] = None
@@ -198,6 +199,7 @@ class UserUpdate(BaseModel):
     additional_photos: Optional[List[str]] = None
     caption_type: Optional[CaptionType] = None
     conversation_starter: Optional[ConversationStarter] = None
+    conversation_starters: Optional[List[ConversationStarter]] = None
     age: Optional[int] = None
     gender: Optional[str] = None
     looking_for: Optional[str] = None
@@ -792,11 +794,17 @@ async def discover_users(
         users = users[:limit]
     
     # Return only tier 1 fields for swiping
-    tier1_fields = ["id", "first_name", "primary_photo", "caption_type", 
-                    "conversation_starter", "member_types", "verification_status", 
-                    "age", "distance"]
-    
-    return [{k: v for k, v in u.items() if k in tier1_fields} for u in users]
+    tier1_fields = ["id", "first_name", "primary_photo", "caption_type",
+                    "conversation_starter", "member_types", "verification_status",
+                    "age", "gender", "looking_for", "distance"]
+
+    def _tier1(u):
+        out = {k: v for k, v in u.items() if k in tier1_fields}
+        if u.get("conversation_starters"):
+            out["conversation_starters"] = u["conversation_starters"][:1]
+        return out
+
+    return [_tier1(u) for u in users]
 
 @api_router.post("/swipe")
 async def swipe(
@@ -928,15 +936,29 @@ async def get_matches(
             
             if tier_value == ProfileTier.SPICY:
                 user_data = {k: v for k, v in other_user.items() if k != "password_hash" and k != "_id"}
+                # Tier 3: all 5 prompts + all photos
+                if other_user.get("conversation_starters"):
+                    user_data["conversation_starters"] = other_user["conversation_starters"][:5]
+                if other_user.get("additional_photos"):
+                    user_data["additional_photos"] = other_user["additional_photos"][:4]
             elif tier_value == ProfileTier.POSSIBLE:
-                tier2_fields = ["id", "first_name", "last_name", "primary_photo", "additional_photos",
+                tier2_fields = ["id", "first_name", "last_name", "primary_photo",
                                "age", "gender", "caption_type", "conversation_starter", "member_types",
-                               "verification_status", "location", "occupation"]
+                               "verification_status", "location", "occupation", "bio", "looking_for"]
                 user_data = {k: v for k, v in other_user.items() if k in tier2_fields}
+                # Tier 2: 3 prompts + 2 extra photos
+                if other_user.get("conversation_starters"):
+                    user_data["conversation_starters"] = other_user["conversation_starters"][:3]
+                if other_user.get("additional_photos"):
+                    user_data["additional_photos"] = other_user["additional_photos"][:2]
             else:
-                tier1_fields = ["id", "first_name", "primary_photo", "caption_type", 
-                               "conversation_starter", "member_types", "verification_status", "age"]
+                tier1_fields = ["id", "first_name", "primary_photo", "caption_type",
+                               "conversation_starter", "member_types", "verification_status",
+                               "age", "gender", "looking_for"]
                 user_data = {k: v for k, v in other_user.items() if k in tier1_fields}
+                # Tier 1: just the first prompt
+                if other_user.get("conversation_starters"):
+                    user_data["conversation_starters"] = other_user["conversation_starters"][:1]
             
             result.append({
                 "match_id": match["id"],

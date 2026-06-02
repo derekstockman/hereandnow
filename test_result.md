@@ -132,7 +132,7 @@ frontend:
     status_history:
       - working: true
         agent: "main"
-        comment: "Backend: added `onboarded: bool = False` to UserProfile + UserUpdate; existing demo users seeded as onboarded=True so flow doesn't disrupt them. Frontend: new OnboardingScreen modal shown whenever `!user.onboarded`. 4 steps with progress bar: (1) Welcome with 3-tier explainer, (2) Primary photo upload (required - Continue disabled until set), (3) Age + I am + Looking for chips (required), (4) Optional bio + location permission. CTA changes to 'Start Swiping' on final step. Verified each step via screenshots at 390×844. PUT /users/me with onboarded=true saves everything and refreshes user."
+        comment: "Rebuilt to mirror the 3-tier progressive reveal. Backend: added `conversation_starters: List[ConversationStarter]` (up to 5 prompts) to UserProfile + UserUpdate; tier filtering in /api/matches & /api/discover slices prompts[:1]/[:3]/[:5] and additional_photos[:0]/[:2]/[:4] for Initial/Possible/Spicy. Frontend: 4-step flow (Welcome + 3 tiers). Tier 1 captures what swipers see: primary photo, age, gender, looking-for, 1 prompt+answer. Tier 2 (gold) adds photos 2&3, bio, 2 more prompts. Tier 3 (red) adds photos 4&5 and final 2 prompts. Prompt picker modal with 15 question options. All 5 prompts saved as a single array; tier filter on backend decides what reveals when. Verified all 3 tiers + prompt picker via screenshots."
 
   - task: "Match Filter Tabs (All / New / Possible / Spicy)"
     implemented: true

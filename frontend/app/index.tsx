@@ -2234,85 +2234,114 @@ const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   );
 };
 
-// ==================== ONBOARDING SCREEN ====================
+// ==================== ONBOARDING SCREEN (3-Tier Progressive) ====================
+const PROMPT_OPTIONS = [
+  "What's the best trip you've ever taken?",
+  "What would your perfect weekend look like?",
+  "If you could have dinner with anyone, who would it be?",
+  "What's your go-to comfort food?",
+  "What's a skill you'd love to learn?",
+  "What's the last show you binged?",
+  "Beach vacation or mountain getaway?",
+  "What's your hidden talent?",
+  "Coffee or tea person?",
+  "What's your favorite way to unwind?",
+  "What's on your bucket list?",
+  "If you won the lottery, what's first?",
+  "What's your guilty pleasure song?",
+  "Early bird or night owl?",
+  "Best advice you've ever received?",
+];
+
+type PromptAnswer = { question: string; answer: string };
+
 const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
-  const { user, token, refreshUser } = useAuth();
-  const [step, setStep] = useState(0);
+  const { user, token } = useAuth();
+  const [section, setSection] = useState(0); // 0=Welcome, 1=Initial, 2=Possible, 3=Spicy
   const [saving, setSaving] = useState(false);
 
-  // Form state — only the essentials required to start swiping
+  // === Section 1: Initial ===
   const [primaryPhoto, setPrimaryPhoto] = useState<string | null>(user?.primary_photo || null);
   const [age, setAge] = useState<string>(user?.age ? String(user.age) : '');
   const [gender, setGender] = useState<string>(user?.gender || '');
   const [lookingFor, setLookingFor] = useState<string>(user?.looking_for || '');
-  const [bio, setBio] = useState<string>(user?.bio || '');
-  const [location, setLocation] = useState<{ latitude: number; longitude: number } | null>(
-    user?.location?.latitude ? { latitude: user.location.latitude, longitude: user.location.longitude } : null
-  );
-  const [locationStatus, setLocationStatus] = useState<'idle' | 'requesting' | 'granted' | 'denied'>('idle');
+  const [prompt1, setPrompt1] = useState<PromptAnswer>({ question: PROMPT_OPTIONS[0], answer: '' });
 
-  const pickPhoto = async () => {
+  // === Section 2: Possible ===
+  const [photo2, setPhoto2] = useState<string | null>(user?.additional_photos?.[0] || null);
+  const [photo3, setPhoto3] = useState<string | null>(user?.additional_photos?.[1] || null);
+  const [bio, setBio] = useState<string>(user?.bio || '');
+  const [prompt2, setPrompt2] = useState<PromptAnswer>({ question: PROMPT_OPTIONS[1], answer: '' });
+  const [prompt3, setPrompt3] = useState<PromptAnswer>({ question: PROMPT_OPTIONS[2], answer: '' });
+
+  // === Section 3: Spicy ===
+  const [photo4, setPhoto4] = useState<string | null>(user?.additional_photos?.[2] || null);
+  const [photo5, setPhoto5] = useState<string | null>(user?.additional_photos?.[3] || null);
+  const [prompt4, setPrompt4] = useState<PromptAnswer>({ question: PROMPT_OPTIONS[3], answer: '' });
+  const [prompt5, setPrompt5] = useState<PromptAnswer>({ question: PROMPT_OPTIONS[4], answer: '' });
+
+  // Modal state for picking a prompt question
+  const [promptPickerIdx, setPromptPickerIdx] = useState<number | null>(null);
+
+  const pickPhoto = async (setter: (uri: string) => void) => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access to add your photo'); return; }
+    if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access'); return; }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       quality: 0.5, base64: true, allowsEditing: true, aspect: [1, 1],
     });
     if (!result.canceled && result.assets[0]) {
-      setPrimaryPhoto(`data:image/jpeg;base64,${result.assets[0].base64}`);
+      setter(`data:image/jpeg;base64,${result.assets[0].base64}`);
     }
   };
 
-  const requestLocation = async () => {
-    setLocationStatus('requesting');
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setLocationStatus('denied');
-        Alert.alert('Permission needed', 'Location helps us show you matches nearby. You can skip and add it later in your profile.');
-        return;
-      }
-      const pos = await Location.getCurrentPositionAsync({});
-      setLocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
-      setLocationStatus('granted');
-    } catch (e: any) {
-      setLocationStatus('denied');
-      Alert.alert('Could not get location', e.message || 'Try again or skip for now.');
-    }
+  const setPromptQuestion = (idx: number, q: string) => {
+    if (idx === 0) setPrompt1({ ...prompt1, question: q });
+    else if (idx === 1) setPrompt2({ ...prompt2, question: q });
+    else if (idx === 2) setPrompt3({ ...prompt3, question: q });
+    else if (idx === 3) setPrompt4({ ...prompt4, question: q });
+    else if (idx === 4) setPrompt5({ ...prompt5, question: q });
+    setPromptPickerIdx(null);
   };
 
   const canAdvance = () => {
-    if (step === 0) return true; // welcome
-    if (step === 1) return !!primaryPhoto;
-    if (step === 2) {
+    if (section === 0) return true;
+    if (section === 1) {
       const ageNum = parseInt(age, 10);
-      return ageNum >= 18 && ageNum <= 99 && !!gender && !!lookingFor;
+      return !!primaryPhoto && ageNum >= 18 && ageNum <= 99 && !!gender && !!lookingFor && prompt1.answer.trim().length > 0;
     }
-    if (step === 3) return true; // bio is optional, location is optional
+    if (section === 2) {
+      return !!photo2 && !!photo3 && bio.trim().length > 0 && prompt2.answer.trim().length > 0 && prompt3.answer.trim().length > 0;
+    }
+    if (section === 3) {
+      return !!photo4 && !!photo5 && prompt4.answer.trim().length > 0 && prompt5.answer.trim().length > 0;
+    }
     return true;
   };
 
   const handleNext = async () => {
-    if (step < 3) {
-      setStep(step + 1);
+    if (section < 3) {
+      setSection(section + 1);
       return;
     }
-    // Final step — save everything and mark onboarded
+    // Final save
     setSaving(true);
     try {
+      const conversation_starters = [prompt1, prompt2, prompt3, prompt4, prompt5]
+        .filter(p => p.answer.trim().length > 0);
+      const additional_photos = [photo2, photo3, photo4, photo5].filter((p): p is string => !!p);
       const payload: any = {
         primary_photo: primaryPhoto,
         age: parseInt(age, 10),
         gender,
         looking_for: lookingFor,
-        bio: bio || undefined,
+        bio,
+        conversation_starter: prompt1,
+        conversation_starters,
+        additional_photos,
         onboarded: true,
       };
-      if (location) {
-        payload.location = { latitude: location.latitude, longitude: location.longitude };
-      }
       await api.request('/users/me', { method: 'PUT', body: JSON.stringify(payload) }, token);
-      await refreshUser();
       onDone();
     } catch (e: any) {
       Alert.alert('Could not save', e.message || 'Try again');
@@ -2321,43 +2350,89 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     }
   };
 
-  const stepTitles = ['Welcome', 'Your Photo', 'About You', 'Almost Done'];
-  const totalSteps = 4;
+  const tierMeta = [
+    { num: 0, label: 'Welcome', color: COLORS.text.muted },
+    { num: 1, label: 'Initial', color: COLORS.text.secondary, tier: 'INITIAL' },
+    { num: 2, label: 'Possible', color: COLORS.brand.primary, tier: 'POSSIBLE' },
+    { num: 3, label: 'Getting Spicy', color: COLORS.brand.secondary, tier: 'SPICY' },
+  ];
+  const meta = tierMeta[section];
+
+  // Reusable photo slot
+  const renderPhotoSlot = (uri: string | null, setter: (s: string) => void, testID: string, label?: string) => (
+    <TouchableOpacity
+      testID={testID}
+      style={styles.onboardPhotoSlotSm}
+      onPress={() => pickPhoto(setter)}>
+      {uri ? (
+        <Image source={{ uri }} style={styles.onboardPhotoImg} />
+      ) : (
+        <View style={styles.onboardPhotoEmptySm}>
+          <Ionicons name="camera-outline" size={32} color={COLORS.brand.primary} />
+          {label ? <Text style={styles.onboardPhotoLabelSm}>{label}</Text> : null}
+        </View>
+      )}
+    </TouchableOpacity>
+  );
+
+  // Reusable prompt block
+  const renderPromptBlock = (idx: number, value: PromptAnswer, setter: (v: PromptAnswer) => void) => (
+    <View style={styles.promptBlock} testID={`prompt-block-${idx}`}>
+      <TouchableOpacity
+        testID={`prompt-question-${idx}`}
+        style={styles.promptQuestionBtn}
+        onPress={() => setPromptPickerIdx(idx)}>
+        <Text style={styles.promptQuestionText} numberOfLines={2}>{value.question}</Text>
+        <Ionicons name="swap-horizontal" size={16} color={COLORS.brand.primary} />
+      </TouchableOpacity>
+      <TextInput
+        testID={`prompt-answer-${idx}`}
+        value={value.answer}
+        onChangeText={t => setter({ ...value, answer: t })}
+        placeholder="Your answer..."
+        placeholderTextColor={COLORS.text.muted}
+        multiline
+        maxLength={120}
+        style={styles.promptAnswerInput}
+      />
+    </View>
+  );
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Progress bar */}
+      {/* Progress */}
       <View style={styles.onboardProgress}>
-        {Array.from({ length: totalSteps }).map((_, i) => (
+        {[0, 1, 2, 3].map(i => (
           <View
             key={i}
             style={[
               styles.onboardProgressDot,
-              i <= step && { backgroundColor: COLORS.brand.primary, width: 32 },
+              i <= section && { backgroundColor: i === 0 ? COLORS.brand.primary : tierMeta[i].color, width: 32 },
             ]}
           />
         ))}
       </View>
-      <Text style={styles.onboardStepLabel}>STEP {step + 1} OF {totalSteps}</Text>
+      <Text style={styles.onboardStepLabel}>
+        {section === 0 ? 'WELCOME' : `TIER ${section} OF 3 · ${meta.label.toUpperCase()}`}
+      </Text>
 
       <ScrollView contentContainerStyle={styles.onboardContent} keyboardShouldPersistTaps="handled">
-        {/* Step 0: Welcome */}
-        {step === 0 && (
+        {/* === Section 0: Welcome === */}
+        {section === 0 && (
           <View>
-            <Text style={styles.onboardTitle}>Welcome to Here &amp; Now, {user?.first_name}!</Text>
+            <Text style={styles.onboardTitle}>Welcome, {user?.first_name}!</Text>
             <Text style={styles.onboardSubtitle}>
-              Let&apos;s get your profile ready. It takes about a minute.
+              Your profile reveals in 3 stages as connections deepen. Let&apos;s build all three now.
             </Text>
-
             <View style={styles.onboardTierBox}>
-              <Text style={styles.onboardTierTitle}>How it works</Text>
+              <Text style={styles.onboardTierTitle}>Progressive reveal</Text>
               <View style={styles.onboardTierRow}>
                 <View style={[styles.onboardTierDot, { backgroundColor: COLORS.text.muted }]}>
                   <Text style={styles.onboardTierNum}>1</Text>
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.onboardTierName}>Initial</Text>
-                  <Text style={styles.onboardTierDesc}>Match by swiping. Both like = it&apos;s on.</Text>
+                  <Text style={styles.onboardTierDesc}>Photo + 1 prompt. What swipers see.</Text>
                 </View>
               </View>
               <View style={styles.onboardTierRow}>
@@ -2366,7 +2441,7 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.onboardTierName, { color: COLORS.brand.primary }]}>Possible</Text>
-                  <Text style={styles.onboardTierDesc}>See more photos &amp; essential details.</Text>
+                  <Text style={styles.onboardTierDesc}>+2 photos, bio, +2 prompts. After you pick them.</Text>
                 </View>
               </View>
               <View style={styles.onboardTierRow}>
@@ -2375,30 +2450,36 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.onboardTierName, { color: COLORS.brand.secondary }]}>Getting Spicy</Text>
-                  <Text style={styles.onboardTierDesc}>Unlock chat &amp; the full profile.</Text>
+                  <Text style={styles.onboardTierDesc}>+2 photos, +2 prompts. When both match.</Text>
                 </View>
               </View>
             </View>
           </View>
         )}
 
-        {/* Step 1: Photo */}
-        {step === 1 && (
+        {/* === Section 1: INITIAL === */}
+        {section === 1 && (
           <View>
-            <Text style={styles.onboardTitle}>Add your best photo</Text>
-            <Text style={styles.onboardSubtitle}>
-              This is the first thing others will see. Pick something that feels like you.
-            </Text>
+            <View style={styles.tierHeaderBox}>
+              <View style={[styles.tierHeaderDot, { backgroundColor: COLORS.text.muted }]}>
+                <Text style={styles.onboardTierNum}>1</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.tierHeaderTitle}>Initial Profile</Text>
+                <Text style={styles.tierHeaderSub}>What swipers see first</Text>
+              </View>
+            </View>
 
+            <Text style={styles.onboardFieldLabel}>Primary Photo</Text>
             <TouchableOpacity
-              testID="onboard-photo-pick"
+              testID="onboard-photo-1"
               style={styles.onboardPhotoSlot}
-              onPress={pickPhoto}>
+              onPress={() => pickPhoto(setPrimaryPhoto)}>
               {primaryPhoto ? (
                 <>
                   <Image source={{ uri: primaryPhoto }} style={styles.onboardPhotoImg} />
                   <View style={styles.onboardPhotoOverlay}>
-                    <Ionicons name="camera" size={22} color="#fff" />
+                    <Ionicons name="camera" size={20} color="#fff" />
                     <Text style={styles.onboardPhotoOverlayText}>Tap to change</Text>
                   </View>
                 </>
@@ -2406,38 +2487,23 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 <View style={styles.onboardPhotoEmpty}>
                   <Ionicons name="camera-outline" size={48} color={COLORS.brand.primary} />
                   <Text style={styles.onboardPhotoEmptyText}>Tap to add photo</Text>
-                  <Text style={styles.onboardPhotoHint}>JPG or PNG, square works best</Text>
                 </View>
               )}
             </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Step 2: About You */}
-        {step === 2 && (
-          <View>
-            <Text style={styles.onboardTitle}>The basics</Text>
-            <Text style={styles.onboardSubtitle}>These help us find you better matches.</Text>
 
             <Text style={styles.onboardFieldLabel}>Age</Text>
             <TextInput
               testID="onboard-age"
-              value={age}
-              onChangeText={setAge}
-              placeholder="25"
-              placeholderTextColor={COLORS.text.muted}
-              keyboardType="number-pad"
-              maxLength={2}
+              value={age} onChangeText={setAge}
+              placeholder="25" placeholderTextColor={COLORS.text.muted}
+              keyboardType="number-pad" maxLength={2}
               style={styles.onboardInput}
             />
 
             <Text style={styles.onboardFieldLabel}>I am</Text>
             <View style={styles.onboardChipRow}>
               {['woman', 'man', 'non-binary', 'other'].map(g => (
-                <TouchableOpacity
-                  key={g}
-                  testID={`onboard-gender-${g}`}
-                  onPress={() => setGender(g)}
+                <TouchableOpacity key={g} testID={`onboard-gender-${g}`} onPress={() => setGender(g)}
                   style={[styles.onboardChip, gender === g && styles.onboardChipActive]}>
                   <Text style={[styles.onboardChipText, gender === g && styles.onboardChipTextActive]}>
                     {g.charAt(0).toUpperCase() + g.slice(1)}
@@ -2449,10 +2515,7 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             <Text style={styles.onboardFieldLabel}>Looking for</Text>
             <View style={styles.onboardChipRow}>
               {['women', 'men', 'everyone'].map(g => (
-                <TouchableOpacity
-                  key={g}
-                  testID={`onboard-looking-${g}`}
-                  onPress={() => setLookingFor(g)}
+                <TouchableOpacity key={g} testID={`onboard-looking-${g}`} onPress={() => setLookingFor(g)}
                   style={[styles.onboardChip, lookingFor === g && styles.onboardChipActive]}>
                   <Text style={[styles.onboardChipText, lookingFor === g && styles.onboardChipTextActive]}>
                     {g.charAt(0).toUpperCase() + g.slice(1)}
@@ -2460,77 +2523,81 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 </TouchableOpacity>
               ))}
             </View>
+
+            <Text style={styles.onboardFieldLabel}>Conversation Starter</Text>
+            {renderPromptBlock(0, prompt1, setPrompt1)}
           </View>
         )}
 
-        {/* Step 3: Bio + Location */}
-        {step === 3 && (
+        {/* === Section 2: POSSIBLE === */}
+        {section === 2 && (
           <View>
-            <Text style={styles.onboardTitle}>One last thing</Text>
-            <Text style={styles.onboardSubtitle}>
-              Tell us a little about you and where you&apos;re at. Both are optional.
-            </Text>
+            <View style={[styles.tierHeaderBox, { borderColor: COLORS.brand.primary }]}>
+              <View style={[styles.tierHeaderDot, { backgroundColor: COLORS.brand.primary }]}>
+                <Text style={[styles.onboardTierNum, { color: COLORS.background.primary }]}>2</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.tierHeaderTitle, { color: COLORS.brand.primary }]}>Possible</Text>
+                <Text style={styles.tierHeaderSub}>Unlocked when you pick someone</Text>
+              </View>
+            </View>
 
-            <Text style={styles.onboardFieldLabel}>Short bio</Text>
+            <Text style={styles.onboardFieldLabel}>Photos 2 &amp; 3</Text>
+            <View style={styles.photoRow}>
+              {renderPhotoSlot(photo2, setPhoto2, 'onboard-photo-2', 'Photo 2')}
+              {renderPhotoSlot(photo3, setPhoto3, 'onboard-photo-3', 'Photo 3')}
+            </View>
+
+            <Text style={styles.onboardFieldLabel}>Short Bio</Text>
             <TextInput
               testID="onboard-bio"
-              value={bio}
-              onChangeText={setBio}
+              value={bio} onChangeText={setBio}
               placeholder="What makes you, you?"
               placeholderTextColor={COLORS.text.muted}
-              multiline
-              maxLength={140}
+              multiline maxLength={140}
               style={[styles.onboardInput, { height: 90, textAlignVertical: 'top' }]}
             />
             <Text style={styles.onboardCharCount}>{bio.length}/140</Text>
 
-            <Text style={styles.onboardFieldLabel}>Location</Text>
-            {location ? (
-              <View style={styles.onboardLocationBox}>
-                <Ionicons name="checkmark-circle" size={22} color={COLORS.status.success} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.onboardLocationLabel}>Location set</Text>
-                  <Text style={styles.onboardLocationCoords}>
-                    {location.latitude.toFixed(3)}, {location.longitude.toFixed(3)}
-                  </Text>
-                </View>
-                <TouchableOpacity onPress={requestLocation}>
-                  <Text style={{ color: COLORS.brand.primary, fontWeight: '600' }}>Update</Text>
-                </TouchableOpacity>
+            <Text style={styles.onboardFieldLabel}>2 More Prompts</Text>
+            {renderPromptBlock(1, prompt2, setPrompt2)}
+            <View style={{ height: 12 }} />
+            {renderPromptBlock(2, prompt3, setPrompt3)}
+          </View>
+        )}
+
+        {/* === Section 3: SPICY === */}
+        {section === 3 && (
+          <View>
+            <View style={[styles.tierHeaderBox, { borderColor: COLORS.brand.secondary }]}>
+              <View style={[styles.tierHeaderDot, { backgroundColor: COLORS.brand.secondary }]}>
+                <Text style={styles.onboardTierNum}>3</Text>
               </View>
-            ) : (
-              <TouchableOpacity
-                testID="onboard-location-btn"
-                style={styles.onboardLocationBtn}
-                onPress={requestLocation}
-                disabled={locationStatus === 'requesting'}>
-                {locationStatus === 'requesting' ? (
-                  <ActivityIndicator color={COLORS.brand.primary} />
-                ) : (
-                  <>
-                    <Ionicons name="location-outline" size={22} color={COLORS.brand.primary} />
-                    <Text style={styles.onboardLocationBtnText}>
-                      {locationStatus === 'denied' ? 'Try again' : 'Use my location'}
-                    </Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            )}
-            <Text style={styles.onboardSkipNote}>
-              You can fine-tune everything later from your Profile.
-            </Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.tierHeaderTitle, { color: COLORS.brand.secondary }]}>Getting Spicy</Text>
+                <Text style={styles.tierHeaderSub}>Both match to unlock chat &amp; this</Text>
+              </View>
+            </View>
+
+            <Text style={styles.onboardFieldLabel}>Photos 4 &amp; 5</Text>
+            <View style={styles.photoRow}>
+              {renderPhotoSlot(photo4, setPhoto4, 'onboard-photo-4', 'Photo 4')}
+              {renderPhotoSlot(photo5, setPhoto5, 'onboard-photo-5', 'Photo 5')}
+            </View>
+
+            <Text style={styles.onboardFieldLabel}>Final 2 Prompts</Text>
+            {renderPromptBlock(3, prompt4, setPrompt4)}
+            <View style={{ height: 12 }} />
+            {renderPromptBlock(4, prompt5, setPrompt5)}
           </View>
         )}
       </ScrollView>
 
-      {/* Footer with Back / Next buttons */}
+      {/* Footer */}
       <View style={styles.onboardFooter}>
-        {step > 0 && (
-          <TouchableOpacity
-            testID="onboard-back-btn"
-            style={styles.onboardBackBtn}
-            onPress={() => setStep(step - 1)}
-            disabled={saving}>
+        {section > 0 && (
+          <TouchableOpacity testID="onboard-back-btn" style={styles.onboardBackBtn}
+            onPress={() => setSection(section - 1)} disabled={saving}>
             <Ionicons name="arrow-back" size={20} color={COLORS.text.primary} />
             <Text style={styles.onboardBackText}>Back</Text>
           </TouchableOpacity>
@@ -2545,10 +2612,13 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           ) : (
             <>
               <Text style={styles.onboardNextText}>
-                {step === 3 ? 'Start Swiping' : 'Continue'}
+                {section === 0 ? "Let's start"
+                  : section === 1 ? 'Next: Possible'
+                  : section === 2 ? 'Next: Spicy'
+                  : 'Finish & Start Swiping'}
               </Text>
               <Ionicons
-                name={step === 3 ? 'flame' : 'arrow-forward'}
+                name={section === 3 ? 'flame' : 'arrow-forward'}
                 size={20}
                 color={COLORS.background.primary}
               />
@@ -2556,6 +2626,31 @@ const OnboardingScreen: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* Prompt picker modal */}
+      <Modal visible={promptPickerIdx !== null} animationType="slide" transparent>
+        <View style={styles.promptPickerOverlay}>
+          <View style={styles.promptPickerSheet}>
+            <View style={styles.promptPickerHeader}>
+              <Text style={styles.promptPickerTitle}>Pick a prompt</Text>
+              <TouchableOpacity onPress={() => setPromptPickerIdx(null)}>
+                <Ionicons name="close" size={26} color={COLORS.text.primary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              {PROMPT_OPTIONS.map((q, i) => (
+                <TouchableOpacity
+                  key={i}
+                  testID={`pick-prompt-${i}`}
+                  style={styles.promptPickerOption}
+                  onPress={() => promptPickerIdx !== null && setPromptQuestion(promptPickerIdx, q)}>
+                  <Text style={styles.promptPickerOptionText}>{q}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -3451,4 +3546,24 @@ const styles = StyleSheet.create({
   onboardNextBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 30, backgroundColor: COLORS.brand.primary, ...shadow(COLORS.brand.primary, 0.4) },
   onboardNextDisabled: { backgroundColor: COLORS.borders.default, opacity: 0.5 },
   onboardNextText: { color: COLORS.background.primary, fontSize: 16, fontWeight: '700', letterSpacing: 0.3 },
+
+  // Onboarding extras (3-tier)
+  tierHeaderBox: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, backgroundColor: COLORS.background.secondary, borderRadius: 14, borderWidth: 1, borderColor: COLORS.borders.default, marginBottom: 16 },
+  tierHeaderDot: { width: 38, height: 38, borderRadius: 19, justifyContent: 'center', alignItems: 'center' },
+  tierHeaderTitle: { color: COLORS.text.primary, fontSize: 18, fontWeight: '800' },
+  tierHeaderSub: { color: COLORS.text.muted, fontSize: 12, marginTop: 2 },
+  onboardPhotoSlotSm: { flex: 1, aspectRatio: 1, borderRadius: 14, overflow: 'hidden', backgroundColor: COLORS.background.secondary, borderWidth: 2, borderColor: COLORS.brand.primary, borderStyle: 'dashed', justifyContent: 'center', alignItems: 'center' },
+  onboardPhotoEmptySm: { alignItems: 'center', gap: 4 },
+  onboardPhotoLabelSm: { color: COLORS.text.muted, fontSize: 12, fontWeight: '600' },
+  photoRow: { flexDirection: 'row', gap: 10 },
+  promptBlock: { backgroundColor: COLORS.background.secondary, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: COLORS.borders.default },
+  promptQuestionBtn: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  promptQuestionText: { flex: 1, color: COLORS.brand.primary, fontSize: 14, fontWeight: '600' },
+  promptAnswerInput: { color: COLORS.text.primary, fontSize: 15, minHeight: 56, paddingTop: 10, textAlignVertical: 'top' },
+  promptPickerOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
+  promptPickerSheet: { backgroundColor: COLORS.background.primary, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' },
+  promptPickerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: COLORS.borders.default },
+  promptPickerTitle: { color: COLORS.text.primary, fontSize: 18, fontWeight: '700' },
+  promptPickerOption: { padding: 16, backgroundColor: COLORS.background.secondary, borderRadius: 12, marginBottom: 8, borderWidth: 1, borderColor: COLORS.borders.default },
+  promptPickerOptionText: { color: COLORS.text.primary, fontSize: 15 },
 });
