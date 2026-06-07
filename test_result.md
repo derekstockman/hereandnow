@@ -122,6 +122,18 @@ backend:
         comment: "Verified via curl: /api/admin/me, /api/admin/reports?status=pending|resolved, /api/admin/reports/stats, /api/admin/reports/{id}/resolve (dismiss + ban_user), /api/admin/users/{id}/unban. Dismiss flow tested end-to-end and state transitions correctly in MongoDB."
 
 frontend:
+  - task: "ID Verification (live selfie + photo ID + admin moderation)"
+    implemented: true
+    working: true
+    file: "backend/server.py, frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: true
+        agent: "main"
+        comment: "Backend: fixed POST /verify/id to accept JSON body (Pydantic IdVerificationRequest); removed auto-approval — status now stays PENDING until admin acts. Added REJECTED enum value. New admin endpoints: GET /admin/verifications (filter by status), GET /admin/verifications/stats, POST /admin/verifications/{id}/review (approve|reject with admin_note). Rejecting clears photos so user can resubmit. Frontend VerificationScreen now uses expo-camera CameraView for live front-facing selfie with oval frame guide + shutter button; web fallback gracefully suggests using Expo Go on mobile or picking from library. ID photo offers Camera or Gallery picker. Status display shows Unverified / Pending Review / Verified / Rejected / Meta Verified with correct icons + colors. Admin dashboard got top-level tabs (Reports | Verifications) + a filter chip row for pending/verified/rejected; each pending row shows ID, selfie, and profile photo side-by-side with Approve/Reject buttons. End-to-end verified via curl + screenshots."
+
   - task: "New-User Onboarding Flow"
     implemented: true
     working: true

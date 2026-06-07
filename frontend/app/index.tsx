@@ -22,6 +22,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
+import * as ExpoCamera from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
@@ -774,13 +775,57 @@ const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [idPhoto, setIdPhoto] = useState<string | null>(null);
   const [selfie, setSelfie] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraPerm, requestCameraPerm] = ExpoCamera.useCameraPermissions();
+  const cameraRef = useRef<any>(null);
+  const [capturing, setCapturing] = useState(false);
 
-  const pickPhoto = async (setter: (v: string) => void) => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) { Alert.alert('Permission needed'); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.5, base64: true, allowsEditing: true });
-    if (!result.canceled && result.assets[0]) {
-      setter(`data:image/jpeg;base64,${result.assets[0].base64}`);
+  // ID photo: pick from gallery OR camera (people typically photograph an ID, not selfie it)
+  const pickIdPhoto = async () => {
+    Alert.alert('ID Photo', 'How would you like to add your ID?', [
+      { text: 'Take Photo', onPress: async () => {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) { Alert.alert('Permission needed', 'Grant camera access'); return; }
+          const r = await ImagePicker.launchCameraAsync({ quality: 0.5, base64: true, allowsEditing: true });
+          if (!r.canceled && r.assets[0]) setIdPhoto(`data:image/jpeg;base64,${r.assets[0].base64}`);
+        }
+      },
+      { text: 'Choose from Gallery', onPress: async () => {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) { Alert.alert('Permission needed', 'Grant photo library access'); return; }
+          const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.5, base64: true, allowsEditing: true });
+          if (!r.canceled && r.assets[0]) setIdPhoto(`data:image/jpeg;base64,${r.assets[0].base64}`);
+        }
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  // Selfie: REAL-TIME camera capture (front-facing)
+  const openSelfieCamera = async () => {
+    if (!cameraPerm?.granted) {
+      const res = await requestCameraPerm();
+      if (!res.granted) {
+        Alert.alert('Camera needed', 'We need camera access to verify your identity in real time.');
+        return;
+      }
+    }
+    setCameraOpen(true);
+  };
+
+  const captureSelfie = async () => {
+    if (!cameraRef.current) return;
+    setCapturing(true);
+    try {
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.5, base64: true, skipProcessing: true });
+      if (photo?.base64) {
+        setSelfie(`data:image/jpeg;base64,${photo.base64}`);
+        setCameraOpen(false);
+      }
+    } catch (e: any) {
+      Alert.alert('Capture failed', e.message || 'Try again');
+    } finally {
+      setCapturing(false);
     }
   };
 
@@ -793,7 +838,7 @@ const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         body: JSON.stringify({ id_photo: idPhoto, selfie_photo: selfie }),
       }, token);
       await refreshUser();
-      Alert.alert('Verified!', 'Your identity has been verified ✓');
+      Alert.alert('Submitted!', 'Your verification is now pending admin review. You\u2019ll get a badge once approved.');
       onClose();
     } catch (e: any) {
       Alert.alert('Error', e.message);
@@ -827,6 +872,16 @@ const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     );
   };
 
+  const status = user?.verification_status;
+  const statusMeta = (() => {
+    if (status === 'verified') return { label: '\u2713 ID Verified', color: COLORS.status.success, icon: 'checkmark-circle' };
+    if (status === 'meta_verified') return { label: '\u2713 Meta Verified', color: COLORS.status.success, icon: 'checkmark-circle' };
+    if (status === 'pending') return { label: 'Pending Review', color: COLORS.status.warning, icon: 'time' };
+    if (status === 'rejected') return { label: 'Rejected — please re-submit', color: COLORS.status.error, icon: 'close-circle' };
+    return { label: 'Unverified', color: COLORS.text.muted, icon: 'shield-outline' };
+  })();
+  const isLocked = status === 'verified' || status === 'meta_verified' || status === 'pending';
+
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.modalHeader}>
@@ -839,44 +894,68 @@ const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
       <ScrollView contentContainerStyle={{ padding: 20 }}>
         <View style={styles.verifyCard}>
-          <Ionicons name="shield-checkmark" size={48} color={COLORS.brand.primary} />
+          <Ionicons name={statusMeta.icon as any} size={48} color={statusMeta.color} />
           <Text style={styles.verifyTitle}>Current Status</Text>
-          <Text style={styles.verifyStatus}>
-            {user?.verification_status === 'verified' ? '✓ ID Verified' :
-             user?.verification_status === 'meta_verified' ? '✓ Meta Verified' :
-             user?.verification_status === 'pending' ? '⏳ Pending' : 'Unverified'}
+          <Text style={[styles.verifyStatus, { color: statusMeta.color }]}>
+            {statusMeta.label}
           </Text>
         </View>
 
         <Text style={styles.sectionHeader}>Photo ID Verification</Text>
-        <Text style={styles.sectionHint}>Upload a photo of your ID and a selfie. We'll verify they match.</Text>
+        <Text style={styles.sectionHint}>
+          We compare your live selfie with the photo on your ID. Submission stays pending until an admin reviews it.
+        </Text>
 
         <View style={styles.verifyPhotoRow}>
-          <TouchableOpacity testID="pick-id-btn" style={styles.verifyPhotoBox} onPress={() => pickPhoto(setIdPhoto)}>
-            {idPhoto ? <Image source={{ uri: idPhoto }} style={styles.verifyPhoto} /> : (
+          {/* ID Photo */}
+          <TouchableOpacity testID="pick-id-btn" style={styles.verifyPhotoBox}
+            onPress={pickIdPhoto} disabled={isLocked}>
+            {idPhoto ? (
+              <Image source={{ uri: idPhoto }} style={styles.verifyPhoto} />
+            ) : (
               <>
                 <Ionicons name="card" size={36} color={COLORS.brand.primary} />
                 <Text style={styles.verifyPhotoLabel}>ID Photo</Text>
+                <Text style={styles.verifyPhotoSub}>Tap to upload</Text>
               </>
             )}
           </TouchableOpacity>
-          <TouchableOpacity testID="pick-selfie-btn" style={styles.verifyPhotoBox} onPress={() => pickPhoto(setSelfie)}>
-            {selfie ? <Image source={{ uri: selfie }} style={styles.verifyPhoto} /> : (
+          {/* Selfie via real-time camera */}
+          <TouchableOpacity testID="pick-selfie-btn" style={styles.verifyPhotoBox}
+            onPress={openSelfieCamera} disabled={isLocked}>
+            {selfie ? (
               <>
-                <Ionicons name="person" size={36} color={COLORS.brand.primary} />
-                <Text style={styles.verifyPhotoLabel}>Selfie</Text>
+                <Image source={{ uri: selfie }} style={styles.verifyPhoto} />
+                <View style={styles.liveBadge}><Text style={styles.liveBadgeText}>LIVE</Text></View>
+              </>
+            ) : (
+              <>
+                <Ionicons name="camera" size={36} color={COLORS.brand.primary} />
+                <Text style={styles.verifyPhotoLabel}>Live Selfie</Text>
+                <Text style={styles.verifyPhotoSub}>Tap to capture</Text>
               </>
             )}
           </TouchableOpacity>
         </View>
 
+        {isLocked && status === 'pending' ? (
+          <View style={styles.pendingBox}>
+            <Ionicons name="hourglass" size={20} color={COLORS.status.warning} />
+            <Text style={styles.pendingBoxText}>Your submission is being reviewed. You\u2019ll be notified.</Text>
+          </View>
+        ) : null}
+
         <TouchableOpacity
           testID="submit-verify-btn"
-          style={[styles.primaryButton, (!idPhoto || !selfie || submitting) && styles.disabledButton]}
+          style={[styles.primaryButton, (!idPhoto || !selfie || submitting || isLocked) && styles.disabledButton]}
           onPress={handleSubmit}
-          disabled={!idPhoto || !selfie || submitting}
+          disabled={!idPhoto || !selfie || submitting || isLocked}
         >
-          {submitting ? <ActivityIndicator color={COLORS.text.inverse} /> : <Text style={styles.primaryButtonText}>Submit for Verification</Text>}
+          {submitting ? <ActivityIndicator color={COLORS.text.inverse} /> : (
+            <Text style={styles.primaryButtonText}>
+              {status === 'rejected' ? 'Resubmit for Review' : 'Submit for Review'}
+            </Text>
+          )}
         </TouchableOpacity>
 
         <View style={styles.dividerContainer}>
@@ -895,6 +974,61 @@ const VerificationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <Text style={[styles.primaryButtonText, { color: '#fff', marginLeft: 8 }]}>Verify with Meta</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      {/* Live Selfie Camera Modal */}
+      <Modal visible={cameraOpen} animationType="slide" presentationStyle="fullScreen">
+        <View style={styles.cameraScreen}>
+          {Platform.OS === 'web' ? (
+            <View style={styles.cameraFallback}>
+              <Ionicons name="videocam-off" size={64} color={COLORS.text.muted} />
+              <Text style={styles.cameraFallbackTitle}>Live camera works on mobile</Text>
+              <Text style={styles.cameraFallbackSub}>
+                On the web preview we can&apos;t access your front camera. Open the app on your phone (Expo Go) to capture a real-time selfie. For now, you can pick a photo from your library.
+              </Text>
+              <TouchableOpacity
+                testID="web-fallback-pick-selfie"
+                style={[styles.primaryButton, { marginTop: 16 }]}
+                onPress={async () => {
+                  const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                  if (!perm.granted) { Alert.alert('Permission needed'); return; }
+                  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.5, base64: true, allowsEditing: true });
+                  if (!r.canceled && r.assets[0]) {
+                    setSelfie(`data:image/jpeg;base64,${r.assets[0].base64}`);
+                    setCameraOpen(false);
+                  }
+                }}>
+                <Text style={styles.primaryButtonText}>Choose from Library</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={{ marginTop: 14 }} onPress={() => setCameraOpen(false)}>
+                <Text style={{ color: COLORS.text.muted }}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <>
+              <ExpoCamera.CameraView
+                ref={cameraRef}
+                style={styles.cameraView}
+                facing="front"
+              />
+              {/* Overlay frame guide */}
+              <View pointerEvents="none" style={styles.cameraOverlay}>
+                <View style={styles.cameraOval} />
+                <Text style={styles.cameraHint}>Center your face in the oval</Text>
+              </View>
+              {/* Controls */}
+              <View style={styles.cameraControls}>
+                <TouchableOpacity testID="cancel-camera-btn" onPress={() => setCameraOpen(false)} style={styles.cameraCancelBtn}>
+                  <Ionicons name="close" size={28} color="#fff" />
+                </TouchableOpacity>
+                <TouchableOpacity testID="capture-selfie-btn" onPress={captureSelfie} style={styles.cameraShutter} disabled={capturing}>
+                  {capturing ? <ActivityIndicator color="#000" /> : <View style={styles.cameraShutterInner} />}
+                </TouchableOpacity>
+                <View style={{ width: 50 }} />
+              </View>
+            </>
+          )}
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -2007,13 +2141,23 @@ const BlockedUsersScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 // ==================== ADMIN MODERATION DASHBOARD ====================
 const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { token } = useAuth();
+  const [adminTab, setAdminTab] = useState<'reports' | 'verifications'>('reports');
   const [stats, setStats] = useState<any>(null);
   const [reports, setReports] = useState<any[]>([]);
   const [filter, setFilter] = useState<'pending' | 'resolved' | 'all'>('pending');
   const [loading, setLoading] = useState(true);
   const [actioningId, setActioningId] = useState<string | null>(null);
 
-  useEffect(() => { load(); }, [filter]);
+  // Verifications state
+  const [verifStats, setVerifStats] = useState<any>(null);
+  const [verifications, setVerifications] = useState<any[]>([]);
+  const [verifFilter, setVerifFilter] = useState<'pending' | 'verified' | 'rejected'>('pending');
+  const [verifActioningId, setVerifActioningId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (adminTab === 'reports') load();
+    else loadVerifications();
+  }, [filter, verifFilter, adminTab]);
 
   const load = async () => {
     setLoading(true);
@@ -2064,6 +2208,53 @@ const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     ]);
   };
 
+  const loadVerifications = async () => {
+    setLoading(true);
+    try {
+      const [s, v] = await Promise.all([
+        api.request('/admin/verifications/stats', {}, token),
+        api.request(`/admin/verifications?status=${verifFilter}`, {}, token),
+      ]);
+      setVerifStats(s);
+      setVerifications(Array.isArray(v) ? v : []);
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Failed to load verifications');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyAction = (record: any, action: 'approve' | 'reject') => {
+    const title = action === 'approve' ? 'Approve verification?' : 'Reject verification?';
+    const msg = action === 'approve'
+      ? `Mark ${record.first_name || 'this user'} as ID-verified. They\u2019ll get a Verified badge.`
+      : `Reject this submission. Their photos will be cleared and they can resubmit.`;
+    Alert.alert(title, msg, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: action === 'approve' ? 'Approve' : 'Reject',
+        style: action === 'reject' ? 'destructive' : 'default',
+        onPress: async () => {
+          setVerifActioningId(record.id);
+          try {
+            await api.request(`/admin/verifications/${record.id}/review`, {
+              method: 'POST',
+              body: JSON.stringify({
+                action,
+                admin_note: action === 'reject' ? 'ID and selfie did not match' : 'Verified',
+              }),
+            }, token);
+            await loadVerifications();
+          } catch (e: any) {
+            Alert.alert('Error', e.message || 'Action failed');
+          } finally {
+            setVerifActioningId(null);
+          }
+        },
+      },
+    ]);
+  };
+
   const renderFilterChip = (key: 'pending' | 'resolved' | 'all', label: string, count?: number) => (
     <TouchableOpacity
       testID={`admin-filter-${key}`}
@@ -2094,11 +2285,32 @@ const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           <Ionicons name="arrow-back" size={26} color={COLORS.text.primary} />
         </TouchableOpacity>
         <Text style={styles.modalTitle}>Moderation</Text>
-        <TouchableOpacity testID="refresh-admin-btn" onPress={load}>
+        <TouchableOpacity testID="refresh-admin-btn" onPress={adminTab === 'reports' ? load : loadVerifications}>
           <Ionicons name="refresh" size={22} color={COLORS.text.primary} />
         </TouchableOpacity>
       </View>
 
+      {/* Top-level tabs */}
+      <View style={styles.adminTabBar}>
+        <TouchableOpacity
+          testID="admin-tab-reports"
+          style={[styles.adminTab, adminTab === 'reports' && styles.adminTabActive]}
+          onPress={() => setAdminTab('reports')}>
+          <Text style={[styles.adminTabText, adminTab === 'reports' && styles.adminTabTextActive]}>
+            Reports{stats?.pending ? ` · ${stats.pending}` : ''}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          testID="admin-tab-verifications"
+          style={[styles.adminTab, adminTab === 'verifications' && styles.adminTabActive]}
+          onPress={() => setAdminTab('verifications')}>
+          <Text style={[styles.adminTabText, adminTab === 'verifications' && styles.adminTabTextActive]}>
+            Verifications{verifStats?.pending ? ` · ${verifStats.pending}` : ''}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {adminTab === 'reports' && (<>
       {/* Stats cards */}
       {stats && (
         <View style={styles.adminStatsRow}>
@@ -2230,11 +2442,154 @@ const AdminDashboardScreen: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           ))}
         </ScrollView>
       )}
+      </>)}
+
+      {/* === VERIFICATIONS TAB === */}
+      {adminTab === 'verifications' && (<>
+        {verifStats && (
+          <View style={styles.adminStatsRow}>
+            <View style={styles.adminStatCard}>
+              <Text style={[styles.adminStatVal, { color: COLORS.status.warning }]}>{verifStats.pending}</Text>
+              <Text style={styles.adminStatLabel}>PENDING</Text>
+            </View>
+            <View style={styles.adminStatCard}>
+              <Text style={[styles.adminStatVal, { color: COLORS.status.success }]}>{verifStats.verified}</Text>
+              <Text style={styles.adminStatLabel}>VERIFIED</Text>
+            </View>
+            <View style={styles.adminStatCard}>
+              <Text style={[styles.adminStatVal, { color: COLORS.status.error }]}>{verifStats.rejected}</Text>
+              <Text style={styles.adminStatLabel}>REJECTED</Text>
+            </View>
+          </View>
+        )}
+
+        <View style={{ flexDirection: 'row', paddingHorizontal: 12, paddingBottom: 8 }}>
+          {(['pending', 'verified', 'rejected'] as const).map(s => (
+            <TouchableOpacity
+              key={s}
+              testID={`verif-filter-${s}`}
+              onPress={() => setVerifFilter(s)}
+              style={{
+                paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20,
+                backgroundColor: verifFilter === s ? COLORS.brand.primary : COLORS.background.secondary,
+                borderWidth: 1,
+                borderColor: verifFilter === s ? COLORS.brand.primary : COLORS.borders.default,
+                marginRight: 8,
+              }}>
+              <Text style={{
+                color: verifFilter === s ? COLORS.background.primary : COLORS.text.primary,
+                fontWeight: '600', fontSize: 13,
+              }}>
+                {s.charAt(0).toUpperCase() + s.slice(1)}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {loading ? (
+          <ActivityIndicator color={COLORS.brand.primary} style={{ marginTop: 40 }} />
+        ) : verifications.length === 0 ? (
+          <View style={styles.emptyState}>
+            <Ionicons name="shield-checkmark" size={64} color={COLORS.text.muted} />
+            <Text style={styles.emptyTitle}>
+              {verifFilter === 'pending' ? 'No pending verifications' : `No ${verifFilter} verifications`}
+            </Text>
+            <Text style={styles.sectionHint}>
+              {verifFilter === 'pending' ? 'Inbox zero. Well done.' : 'Nothing to show here.'}
+            </Text>
+          </View>
+        ) : (
+          <ScrollView contentContainerStyle={{ padding: 12 }}>
+            {verifications.map((v, i) => (
+              <View key={v.id} style={styles.verifyAdminCard} testID={`verif-card-${i}`}>
+                <Text style={styles.verifyAdminName}>
+                  {v.first_name} {v.last_name || ''}
+                  {v.age ? <Text style={{ color: COLORS.text.muted, fontWeight: '400' }}>{`  ·  ${v.age}`}</Text> : null}
+                </Text>
+                <Text style={styles.verifyAdminSub}>
+                  Submitted {v.verification_submitted_at ? new Date(v.verification_submitted_at).toLocaleString() : 'unknown'}
+                </Text>
+
+                <View style={[styles.verifyAdminRow, { marginTop: 12 }]}>
+                  <View style={styles.verifyAdminCol}>
+                    <Text style={styles.verifyAdminColLabel}>ID Photo</Text>
+                    {v.id_photo ? (
+                      <Image source={{ uri: v.id_photo }} style={styles.verifyAdminPhoto} resizeMode="cover" />
+                    ) : (
+                      <View style={[styles.verifyAdminPhoto, { justifyContent: 'center', alignItems: 'center' }]}>
+                        <Ionicons name="image-outline" size={28} color={COLORS.text.muted} />
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.verifyAdminCol}>
+                    <Text style={styles.verifyAdminColLabel}>Live Selfie</Text>
+                    {v.selfie_photo ? (
+                      <Image source={{ uri: v.selfie_photo }} style={styles.verifyAdminPhoto} resizeMode="cover" />
+                    ) : (
+                      <View style={[styles.verifyAdminPhoto, { justifyContent: 'center', alignItems: 'center' }]}>
+                        <Ionicons name="image-outline" size={28} color={COLORS.text.muted} />
+                      </View>
+                    )}
+                  </View>
+                  <View style={styles.verifyAdminCol}>
+                    <Text style={styles.verifyAdminColLabel}>Profile</Text>
+                    {v.primary_photo ? (
+                      <Image source={{ uri: v.primary_photo }} style={styles.verifyAdminPhoto} resizeMode="cover" />
+                    ) : (
+                      <View style={[styles.verifyAdminPhoto, { justifyContent: 'center', alignItems: 'center' }]}>
+                        <Ionicons name="person" size={28} color={COLORS.text.muted} />
+                      </View>
+                    )}
+                  </View>
+                </View>
+
+                {v.verification_admin_note ? (
+                  <View style={styles.adminNoteBox}>
+                    <Text style={styles.adminNoteLabel}>Admin Note</Text>
+                    <Text style={styles.adminNoteText}>{v.verification_admin_note}</Text>
+                  </View>
+                ) : null}
+
+                {v.verification_status === 'pending' && (
+                  <View style={styles.verifyAdminActions}>
+                    <TouchableOpacity
+                      testID={`reject-verif-${i}`}
+                      style={[styles.reportActionBtn, styles.reportBanBtn]}
+                      onPress={() => handleVerifyAction(v, 'reject')}
+                      disabled={verifActioningId === v.id}>
+                      {verifActioningId === v.id ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <>
+                          <Ionicons name="close" size={16} color="#fff" />
+                          <Text style={styles.reportActionText}>Reject</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      testID={`approve-verif-${i}`}
+                      style={[styles.reportActionBtn, { backgroundColor: COLORS.status.success }]}
+                      onPress={() => handleVerifyAction(v, 'approve')}
+                      disabled={verifActioningId === v.id}>
+                      {verifActioningId === v.id ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <>
+                          <Ionicons name="checkmark" size={16} color="#fff" />
+                          <Text style={styles.reportActionText}>Approve</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </>)}
     </SafeAreaView>
   );
 };
-
-// ==================== ONBOARDING SCREEN (3-Tier Progressive) ====================
 const PROMPT_OPTIONS = [
   "What's the best trip you've ever taken?",
   "What would your perfect weekend look like?",
@@ -3566,4 +3921,40 @@ const styles = StyleSheet.create({
   promptPickerTitle: { color: COLORS.text.primary, fontSize: 18, fontWeight: '700' },
   promptPickerOption: { padding: 16, backgroundColor: COLORS.background.secondary, borderRadius: 12, marginBottom: 8, borderWidth: 1, borderColor: COLORS.borders.default },
   promptPickerOptionText: { color: COLORS.text.primary, fontSize: 15 },
+
+  // ID Verification Screen extras
+  verifyPhotoSub: { color: COLORS.text.muted, fontSize: 11, marginTop: 2 },
+  liveBadge: { position: 'absolute', top: 8, right: 8, backgroundColor: COLORS.status.error, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  liveBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  pendingBox: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, marginTop: 12, marginBottom: 4, backgroundColor: 'rgba(245,158,11,0.12)', borderWidth: 1, borderColor: COLORS.status.warning, borderRadius: 12 },
+  pendingBoxText: { flex: 1, color: COLORS.text.primary, fontSize: 13 },
+
+  // Live Selfie Camera Modal
+  cameraScreen: { flex: 1, backgroundColor: '#000' },
+  cameraView: { flex: 1 },
+  cameraOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center' },
+  cameraOval: { width: 240, height: 320, borderWidth: 3, borderColor: 'rgba(212,175,55,0.85)', borderRadius: 160 },
+  cameraHint: { color: '#fff', fontSize: 14, fontWeight: '600', marginTop: 16, backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
+  cameraControls: { position: 'absolute', bottom: 40, left: 0, right: 0, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 24 },
+  cameraCancelBtn: { width: 50, height: 50, borderRadius: 25, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center' },
+  cameraShutter: { width: 78, height: 78, borderRadius: 39, backgroundColor: '#fff', borderWidth: 4, borderColor: 'rgba(255,255,255,0.5)', justifyContent: 'center', alignItems: 'center' },
+  cameraShutterInner: { width: 64, height: 64, borderRadius: 32, backgroundColor: '#fff', borderWidth: 2, borderColor: '#000' },
+  cameraFallback: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32, backgroundColor: COLORS.background.primary },
+  cameraFallbackTitle: { color: COLORS.text.primary, fontSize: 20, fontWeight: '700', marginTop: 16 },
+  cameraFallbackSub: { color: COLORS.text.secondary, fontSize: 14, marginTop: 8, textAlign: 'center', lineHeight: 20 },
+
+  // Admin verifications
+  verifyAdminCard: { backgroundColor: COLORS.background.secondary, borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: COLORS.borders.default },
+  verifyAdminRow: { flexDirection: 'row', gap: 8 },
+  verifyAdminCol: { flex: 1, alignItems: 'center' },
+  verifyAdminColLabel: { color: COLORS.text.muted, fontSize: 11, letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 6 },
+  verifyAdminPhoto: { width: '100%', aspectRatio: 1, borderRadius: 10, backgroundColor: COLORS.background.tertiary },
+  verifyAdminName: { color: COLORS.text.primary, fontSize: 16, fontWeight: '700', marginTop: 12 },
+  verifyAdminSub: { color: COLORS.text.muted, fontSize: 12, marginTop: 2 },
+  verifyAdminActions: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  adminTabBar: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: COLORS.borders.default, marginBottom: 8 },
+  adminTab: { flex: 1, paddingVertical: 12, alignItems: 'center', borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  adminTabActive: { borderBottomColor: COLORS.brand.primary },
+  adminTabText: { color: COLORS.text.muted, fontSize: 14, fontWeight: '600' },
+  adminTabTextActive: { color: COLORS.brand.primary },
 });

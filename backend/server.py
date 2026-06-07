@@ -78,6 +78,7 @@ class VerificationStatus(str, Enum):
     PENDING = "pending"
     VERIFIED = "verified"
     META_VERIFIED = "meta_verified"
+    REJECTED = "rejected"
 
 # ==================== MODELS ====================
 class ConversationStarter(BaseModel):
@@ -1580,32 +1581,91 @@ async def submit_game_score(
     return game_score.model_dump()
 
 # ==================== VERIFICATION ENDPOINTS ====================
+class IdVerificationRequest(BaseModel):
+    id_photo: str  # base64
+    selfie_photo: str  # base64
+
 @api_router.post("/verify/id")
 async def submit_id_verification(
-    id_photo: str,  # base64
-    selfie_photo: str,  # base64
+    payload: IdVerificationRequest,
     current_user: Dict = Depends(get_current_user)
 ):
-    """Submit ID and selfie for verification"""
+    """Submit ID and selfie for verification. Stays PENDING until an admin reviews."""
     await db.users.update_one(
         {"id": current_user["id"]},
         {
             "$set": {
-                "id_photo": id_photo,
-                "selfie_photo": selfie_photo,
-                "verification_status": VerificationStatus.PENDING
+                "id_photo": payload.id_photo,
+                "selfie_photo": payload.selfie_photo,
+                "verification_status": VerificationStatus.PENDING,
+                "verification_submitted_at": datetime.now(timezone.utc),
+                "verification_admin_note": None,
             }
         }
     )
-    
-    # In production, this would trigger an async verification process
-    # For now, we'll simulate immediate approval
-    await db.users.update_one(
-        {"id": current_user["id"]},
-        {"$set": {"verification_status": VerificationStatus.VERIFIED}}
-    )
-    
-    return {"message": "Verification submitted", "status": VerificationStatus.VERIFIED}
+    return {"message": "Verification submitted for review", "status": VerificationStatus.PENDING}
+
+# ---- Admin verification moderation ----
+@api_router.get("/admin/verifications")
+async def list_pending_verifications(
+    status: Optional[str] = "pending",
+    admin: Dict = Depends(get_current_admin),
+):
+    """List ID verification submissions filtered by status."""
+    query: Dict = {}
+    if status and status != "all":
+        query["verification_status"] = status
+    else:
+        query["verification_status"] = {"$in": ["pending", "verified", "rejected"]}
+    # Only users who actually submitted (have selfie + id photo)
+    query["selfie_photo"] = {"$ne": None}
+    query["id_photo"] = {"$ne": None}
+
+    cursor = db.users.find(query, {
+        "_id": 0, "id": 1, "first_name": 1, "last_name": 1, "email": 1,
+        "primary_photo": 1, "selfie_photo": 1, "id_photo": 1,
+        "verification_status": 1, "verification_submitted_at": 1,
+        "verification_admin_note": 1, "age": 1,
+    }).sort("verification_submitted_at", -1)
+    docs = await cursor.to_list(200)
+    return docs
+
+@api_router.get("/admin/verifications/stats")
+async def admin_verification_stats(admin: Dict = Depends(get_current_admin)):
+    pending = await db.users.count_documents({"verification_status": "pending", "selfie_photo": {"$ne": None}})
+    verified = await db.users.count_documents({"verification_status": "verified"})
+    rejected = await db.users.count_documents({"verification_status": "rejected"})
+    return {"pending": pending, "verified": verified, "rejected": rejected}
+
+class VerificationActionRequest(BaseModel):
+    action: str  # "approve" | "reject"
+    admin_note: Optional[str] = None
+
+@api_router.post("/admin/verifications/{user_id}/review")
+async def review_verification(
+    user_id: str,
+    payload: VerificationActionRequest,
+    admin: Dict = Depends(get_current_admin),
+):
+    """Admin approves or rejects a pending ID verification."""
+    if payload.action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="action must be 'approve' or 'reject'")
+    new_status = VerificationStatus.VERIFIED if payload.action == "approve" else VerificationStatus.REJECTED
+    update: Dict = {
+        "verification_status": new_status,
+        "verification_admin_note": payload.admin_note or "",
+        "verification_reviewed_at": datetime.now(timezone.utc),
+        "verification_reviewed_by": admin["id"],
+    }
+    # On rejection clear the submitted photos so they can resubmit
+    if payload.action == "reject":
+        update["id_photo"] = None
+        update["selfie_photo"] = None
+    res = await db.users.update_one({"id": user_id}, {"$set": update})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+    logger.info(f"Admin {admin['id']} {payload.action}ed verification for user {user_id}")
+    return {"status": new_status, "message": f"Verification {payload.action}d"}
 
 @api_router.post("/verify/meta")
 async def verify_meta_account(
